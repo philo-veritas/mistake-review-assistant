@@ -15,8 +15,10 @@ import base64
 import binascii
 import json
 import os
+import copy
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from dotenv import load_dotenv
@@ -237,6 +239,60 @@ async def update_analysis_case(case_id: str, request: Request) -> Response:
     if not case:
         return JSONResponse({"error": "案例不存在"}, status_code=404)
     return JSONResponse(case)
+
+
+@app.post("/api/cases/{case_id}/questions/{tier}/{question_index}/illustration")
+async def generate_question_illustration(case_id: str, tier: str, question_index: int, request: Request) -> Response:
+    """Generate and persist an optional illustration for one reviewed question."""
+    if tier not in {"A", "B", "C"} or question_index < 0 or question_index > 2:
+        return JSONResponse({"error": "题目位置无效"}, status_code=400)
+    case = await case_store.get_case(case_id)
+    if not case:
+        return JSONResponse({"error": "案例不存在"}, status_code=404)
+    report = case.get("report") if isinstance(case.get("report"), dict) else {}
+    questions = report.get("layered_homework", {}).get(tier, {}).get("questions", [])
+    if not isinstance(questions, list) or question_index >= len(questions):
+        return JSONResponse({"error": "题目不存在"}, status_code=404)
+    question = questions[question_index]
+    if not isinstance(question, dict):
+        return JSONResponse({"error": "题目数据无效"}, status_code=400)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    prompt = body.get("prompt") if isinstance(body, dict) else None
+    if not isinstance(prompt, str) or not prompt.strip():
+        prompt = (
+            f"为一道{question.get('knowledge_point', '数学')}练习题制作简洁、温暖、适合小学课堂的情境插图。"
+            f"题目内容：{question.get('question_content', '')}。"
+            "只画帮助理解题意的物体和关系，不生成文字、数字、公式、字母或答案，白色背景，扁平教材插画风。"
+        )
+    if len(prompt.strip()) > 1200:
+        return JSONResponse({"error": "图片描述不能超过 1200 字"}, status_code=400)
+    try:
+        provider = _openai_provider()
+        result = await provider.generate_image(prompt.strip(), size="1024x1024", quality="low")
+        image_url = result.get("url")
+        if not isinstance(image_url, str) and isinstance(result.get("b64_json"), str):
+            image_url = "data:image/png;base64," + result["b64_json"]
+        if not isinstance(image_url, str) or not image_url or not _is_safe_image_url(image_url):
+            raise ProviderError("图片生成结果无效")
+    except ProviderError:
+        return JSONResponse({"error": "图片生成暂时不可用，请稍后重试。"}, status_code=502)
+    updated = copy.deepcopy(report)
+    updated["layered_homework"][tier]["questions"][question_index]["illustration_url"] = image_url
+    saved = await case_store.update_case(case_id, updated, "reviewing")
+    if not saved:
+        return JSONResponse({"error": "案例不存在"}, status_code=404)
+    return JSONResponse({"case": saved, "illustration_url": image_url, "notice": "情境插图已生成"})
+
+
+def _is_safe_image_url(value: str) -> bool:
+    """Allow only hosted HTTP(S) images or inline PNG/JPEG data URLs."""
+    if value.startswith(("data:image/png;base64,", "data:image/jpeg;base64,")):
+        return len(value) <= 4 * 1024 * 1024
+    parsed = urlparse(value)
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
 # ---------- 工具函数 ----------

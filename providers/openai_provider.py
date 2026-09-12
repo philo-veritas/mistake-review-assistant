@@ -36,6 +36,8 @@ class OpenAIAnalysisProvider:
         api_key: str | None = None,
         model: str | None = None,
         endpoint: str | None = None,
+        image_model: str | None = None,
+        image_endpoint: str | None = None,
         timeout: float | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -44,9 +46,17 @@ class OpenAIAnalysisProvider:
             os.getenv("TUZI_API_KEY") or os.getenv("OPENAI_API_KEY", "")
         )
         self.model = model or os.getenv("OPENAI_ANALYSIS_MODEL", "deepseek-v4.1-flash")
+        # Image generation uses a separate model and endpoint.  Keeping these
+        # settings independent allows the inexpensive vision model to remain
+        # the default for analysis while enabling optional illustrations.
+        self.image_model = image_model or os.getenv("OPENAI_IMAGE_MODEL", "gpt-image-2.5")
+        image_base = os.getenv("TUZI_API_BASE", "https://api.tu-zi.com/v1").rstrip("/")
+        self.image_endpoint = image_endpoint or os.getenv(
+            "OPENAI_IMAGE_URL", f"{image_base}/images/generations"
+        )
         self.endpoint = endpoint or os.getenv(
             "OPENAI_CHAT_URL",
-            f"{os.getenv('TUZI_API_BASE', 'https://api.tu-zi.com/v1').rstrip('/')}/chat/completions",
+            f"{image_base}/chat/completions",
         )
         self.timeout = timeout or float(os.getenv("OPENAI_TIMEOUT_SECONDS", "120"))
         # Optional transport keeps the provider easy to test with
@@ -85,6 +95,61 @@ class OpenAIAnalysisProvider:
         )
         normalized = normalize_teacher_report(report, ctx, len(images))
         return TeacherAnalysis(final_report=normalized, raw=payload)
+
+    async def generate_image(
+        self,
+        prompt: str,
+        *,
+        size: str = "1024x1024",
+        quality: str = "low",
+    ) -> dict[str, Any]:
+        """Generate one optional illustration through an OpenAI-compatible API.
+
+        The image endpoint may return either a hosted ``url`` or inline
+        ``b64_json`` data.  The first item is returned unchanged (including
+        optional fields such as ``revised_prompt``) so callers can choose how
+        to persist or display the asset.
+        """
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ProviderResponseError("图片生成提示词不能为空")
+        if not isinstance(size, str) or not size.strip():
+            raise ProviderResponseError("图片尺寸无效")
+        if not isinstance(quality, str) or not quality.strip():
+            raise ProviderResponseError("图片质量参数无效")
+        if not self.api_key:
+            raise ProviderConfigurationError(
+                "TUZI_API_KEY is not configured; set it in the server environment "
+                "before generating an illustration."
+            )
+        body = {
+            "model": self.image_model,
+            "prompt": prompt.strip(),
+            "size": size,
+            "quality": quality,
+            "n": 1,
+        }
+        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
+                response = await client.post(self.image_endpoint, headers=headers, json=body)
+        except (httpx.HTTPError, TimeoutError) as exc:
+            raise ProviderError(f"OpenAI image generation request failed: {exc}") from exc
+        if response.status_code >= 400:
+            detail = response.text[:500]
+            raise ProviderError(
+                f"OpenAI image generation returned HTTP {response.status_code}: {detail}"
+            )
+        try:
+            envelope = response.json()
+        except (ValueError, TypeError) as exc:
+            raise ProviderResponseError("OpenAI image generation returned invalid JSON") from exc
+        data = envelope.get("data") if isinstance(envelope, dict) else None
+        if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+            raise ProviderResponseError("OpenAI image generation response has no image data")
+        item = dict(data[0])
+        if not isinstance(item.get("url"), str) and not isinstance(item.get("b64_json"), str):
+            raise ProviderResponseError("OpenAI image generation response has no url or b64_json")
+        return item
 
     async def _request_json(self, messages: list[dict[str, Any]], *, purpose: str) -> dict[str, Any]:
         if not self.api_key:
