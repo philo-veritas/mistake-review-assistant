@@ -2,7 +2,7 @@
 
 ## 项目概览
 
-**智能错题与分层作业助手**的比赛首版是教师审核工作台：上传作业图片，分析学情，审核 A/B/C 分层练习，按需生成情境插图，导出学生版或教师版 HTML。
+**智能错题与分层作业助手**的比赛首版是教师审核工作台：上传作业图片，分析学情，审核 A/B/C 分层练习，按需生成情境插图，导出学生版或教师版 PDF。
 
 - **后端**：Python 3.12 + FastAPI + httpx，入口 `main.py`。
 - **前端**：React + Vite，源码在 `web/`。生产构建输出 `web/dist/`，由 FastAPI 提供静态文件；不保留旧聊天页面作为入口。
@@ -17,6 +17,7 @@
 ├── case_store.py        # SQLite 教师案例与审核状态
 ├── batch_analysis.py    # 单页批量任务路由、并发与重试控制
 ├── batch_store.py       # SQLite 批量任务进度及逐份结果，不存原图
+├── pdf_export.py        # 按需启动 Chromium 生成 A4 PDF，限制单份并发
 ├── db.py                # SQLite 学生错题与班级聚合查询
 ├── providers/           # OpenAI 兼容模型 Provider
 ├── web/
@@ -47,6 +48,8 @@ DEPLOY_RUN_PORT=8767 bash ./start.sh
 
 `start.sh` 缺少 `web/dist/index.html` 时执行前端依赖安装与构建。修改前端后需显式重新构建。部署预先构建好的 `web/dist` 时，服务器运行阶段不需要 Node.js。
 
+PDF 需执行 `python3.12 -m playwright install --only-shell chromium`；Linux 使用 `--with-deps` 并安装 `fonts-noto-cjk fonts-stix`，具体步骤见 README。浏览器以运行服务的用户安装，不在每次启动时下载。
+
 开发时在另一终端运行：
 
 ```bash
@@ -72,6 +75,7 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 | `POST /api/analysis-jobs/{id}/finalize` | 按有效结果生成一次报告，返回含 `case_id` 的任务 |
 | `GET /api/cases/{id}` | 读取完整案例及结构化 `report` |
 | `PATCH /api/cases/{id}` | 用 `{report,status}` 保存教师修改与审核状态 |
+| `POST /api/cases/{id}/pdf` | 用 `{html,include_answers}` 将前端导出模板生成 PDF，最多 32 MiB；仅加载该案例已保存的远程插图，生成期间拒绝重复导出 |
 | `POST /api/cases/{id}/questions/{tier}/{index}/illustration` | 生成并保存指定题目的插图，`index` 从 0 开始 |
 | `DELETE /api/cases/{id}/questions/{tier}/{index}/illustration` | 移除插图并将该题重新标记为待审核 |
 
@@ -93,7 +97,8 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 - 作业主题选填。新批量流程从首张模板提取主题，手填优先；案例摘要、报告标题和导出使用同一个主题。不能把演示题目主题当作识别结果。
 - 逐份状态为 pending、processing、valid、needs_review、failed、excluded。不一致、不完整或不清晰的作业进入待核查，失败项可重试，异常项可替换或排除。仅 valid 纳入统计，禁止用演示结果填补。
 - `providers/batch_report.py` 用逐题计数计算正确率与知识点错误率：未作答计入分母，unreadable 不计；不平均各批百分比，不推测学生层级人数或平均分。全部批次结束后仅生成一次 A/B/C 练习。报告保留 `batch_summary` 与来源 `batch_job_id`。
-- HTML 导出包含 A/B/C 各层；学生版不含答案与解析，教师版包含。导出文件内嵌排版 CSS，不能依赖工作台样式。
+- PDF 导出包含 A/B/C 各层；学生版不含答案与解析，教师版包含。前端生成独立 HTML 排版模板，后端按需启动 Chromium 转换为 A4 PDF，等待字体与插图加载后输出；文件内嵌字体与插图。禁用文档脚本和浏览器网络，仅代理当前案例的公开远程插图；禁止读取内网地址。单 worker 同时只生成一份，完成或失败后关闭浏览器，不持久化 PDF。
+- 导出时保留当前题目草稿；失败不更新案例导出状态，生成期间新增的编辑也不能被标记为已导出或被旧快照覆盖。
 - 导出插图保持原比例，屏幕区域最大 240px × 150px，打印区域最大 58mm × 35mm。避免题目内容在分页处断开。
 - 视觉细节以 `DESIGN.md` 和 `web/src/styles.css` 为准。工具图标使用 Lucide，保持桌面和移动端文字、控件与图片无溢出。
 

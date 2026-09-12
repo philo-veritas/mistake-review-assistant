@@ -94,20 +94,28 @@ function buildExportHtml(report, includeAnswers) {
     .join("");
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} · ${kind}</title><style>
     @page{margin:14mm}*{box-sizing:border-box}body{font-family:"Noto Sans SC","PingFang SC",Arial,sans-serif;max-width:780px;margin:30px auto;padding:0 20px;line-height:1.75;color:#17212b;background:#fff}h1{font-family:Georgia,"Noto Serif SC",serif;font-size:25px;border-bottom:2px solid #5b4bc4;padding-bottom:12px;margin:0 0 8px}h2{font-size:17px;color:#4b3aa8;border-bottom:1px solid #dce0ea;padding-bottom:7px;margin:30px 0 12px}h2 span{font-size:12px;color:#687580;font-weight:400;margin-left:7px}.export-meta{color:#687580;font-size:13px;margin:0 0 22px}.export-question{margin:0 0 18px;break-inside:avoid}.export-kind{font-size:12px;color:#687580;margin-bottom:2px}.export-content{font-size:14px;white-space:pre-wrap}.export-options{list-style:none;padding:0 0 0 17px;margin:5px 0;color:#4e5962;font-size:13px}.export-illustration{width:min(100%,240px);height:150px;margin:9px 0;display:flex;align-items:center;justify-content:flex-start;overflow:hidden;border:1px solid #e4e7ee;border-radius:8px;background:#fcfcfd}.export-illustration img{display:block;max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain}.export-answer{margin:8px 0;padding:8px 11px;background:#eef8f4;border-left:3px solid #4e9b84;font-size:13px}.export-tier{break-inside:auto}@media print{body{margin:0;max-width:none;padding:0}.export-illustration{max-width:58mm;height:35mm}.export-question{break-inside:avoid}}
+    @page{size:A4;margin:14mm}body{font-family:"Noto Sans CJK SC","Noto Sans SC","PingFang SC",Arial,sans-serif;overflow-wrap:anywhere}h1{font-family:"Noto Serif CJK SC","Noto Serif SC","Songti SC",serif}h2{break-after:avoid}.export-question{orphans:3;widows:3}math{font-family:"STIX Two Math","STIX Math",math}
   </style></head><body><h1>${esc(title)}</h1><p class="export-meta">${esc(info.subject || "数学")} · ${esc(info.grade || "小学")} · ${esc(info.homework_topic || "本次作业")}<br>${kind}${pending ? `<br>审核草稿 · ${pending} 道题待审核` : ""}</p>${sections || "<p>暂无题目</p>"}</body></html>`;
 }
 
-function downloadReport(report, includeAnswers, onDone) {
+async function downloadReport(caseId, report, includeAnswers) {
   const html = buildExportHtml(report, includeAnswers);
   const info = report?.class_info || {};
-  const blob = new Blob([`\ufeff${html}`], { type: "text/html;charset=utf-8" });
+  const response = await fetch(`/api/cases/${encodeURIComponent(caseId)}/pdf`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ html, include_answers: includeAnswers }),
+  });
+  if (!response.ok) await apiError(response, "PDF 生成失败，请重试。");
+  const blob = await response.blob();
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = `${info.class_name || "分层作业"}-${includeAnswers ? "教师版" : "学生版"}.html`;
+  anchor.download = `${info.class_name || "分层作业"}-${includeAnswers ? "教师版" : "学生版"}.pdf`;
+  document.body.append(anchor);
   anchor.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  onDone?.();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 function App() {
@@ -118,12 +126,14 @@ function App() {
   const [jobs, setJobs] = useState({});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(null);
   const [toast, setToast] = useState("");
   const [error, setError] = useState("");
   const [showStudentPreview, setShowStudentPreview] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
   const [uploadJobId, setUploadJobId] = useState(null);
   const jobLocks = useRef(new Set());
+  const exportLock = useRef(false);
   const caseDrafts = useRef(new Map());
   const loadSequence = useRef(0);
   if (activeCase) caseDrafts.current.set(activeCase.id, activeCase);
@@ -419,15 +429,23 @@ function App() {
     setQuestionIndex((nextIndex + questions.length) % questions.length);
   }
 
-  function exportFile(includeAnswers) {
-    if (!activeCase || saving) return;
-    downloadReport(report, includeAnswers, () =>
-      notify(pendingCount ? `已导出审核草稿，仍有 ${pendingCount} 道题待审核` : `已下载完整 A/B/C ${includeAnswers ? "教师版" : "学生版"}`),
-    );
-    if (includeAnswers && !pendingCount && activeCase.status !== "exported") {
-      saveCase(report, "exported").catch(() =>
-        notify("文件已导出，但状态更新失败"),
-      );
+  async function exportFile(includeAnswers) {
+    if (!activeCase || saving || exportLock.current) return;
+    exportLock.current = true;
+    setExporting(includeAnswers ? "teacher" : "student");
+    try {
+      await downloadReport(activeCase.id, report, includeAnswers);
+      notify(pendingCount ? `已下载 PDF 审核草稿，仍有 ${pendingCount} 道题待审核` : `已下载完整 A/B/C ${includeAnswers ? "教师版" : "学生版"} PDF`);
+      // Only mark the exported snapshot; edits made during rendering stay pending.
+      if (includeAnswers && !pendingCount && activeCase.status !== "exported"
+        && caseDrafts.current.get(activeCase.id)?.report === report) {
+        await saveCase(report, "exported").catch(() => notify("PDF 已下载，但状态更新失败"));
+      }
+    } catch (cause) {
+      notify(cause instanceof TypeError ? "连接中断，请重试下载 PDF。" : cause.message);
+    } finally {
+      exportLock.current = false;
+      setExporting(null);
     }
   }
 
@@ -540,19 +558,19 @@ function App() {
             </button>
             <button
               className="secondary"
-              disabled={saving || !activeCase}
+              disabled={saving || Boolean(exporting) || !activeCase}
               onClick={() => exportFile(false)}
             >
-              <Download size={14} />
-              导出学生版
+              {exporting === "student" ? <LoaderCircle className="spin" size={14} /> : <Download size={14} />}
+              {exporting === "student" ? "正在生成 PDF" : "学生版 PDF"}
             </button>
             <button
               className="secondary"
-              disabled={saving || !activeCase}
+              disabled={saving || Boolean(exporting) || !activeCase}
               onClick={() => exportFile(true)}
             >
-              <Download size={14} />
-              导出教师版
+              {exporting === "teacher" ? <LoaderCircle className="spin" size={14} /> : <Download size={14} />}
+              {exporting === "teacher" ? "正在生成 PDF" : "教师版 PDF"}
             </button>
             <button
               className="primary"
@@ -816,6 +834,8 @@ function App() {
           report={report}
           onClose={() => setShowStudentPreview(false)}
           onExport={exportFile}
+          exporting={exporting}
+          saving={saving}
         />
       )}
       {showUpload && (
@@ -1096,7 +1116,7 @@ function Preview({ report, includeAnswers }) {
   );
 }
 
-function PreviewModal({ report, onClose, onExport }) {
+function PreviewModal({ report, onClose, onExport, exporting, saving }) {
   const dialog = useRef(null);
   const [includeAnswers, setIncludeAnswers] = useState(false);
   useEffect(() => {
@@ -1141,9 +1161,9 @@ function PreviewModal({ report, onClose, onExport }) {
         <button className="secondary" onClick={onClose}>
           返回工作台
         </button>
-        <button className="primary" onClick={() => onExport(includeAnswers)}>
-          <Download size={14} />
-          {includeAnswers ? "下载教师版" : "下载学生版"}
+        <button className="primary" disabled={saving || Boolean(exporting)} onClick={() => onExport(includeAnswers)}>
+          {exporting ? <LoaderCircle className="spin" size={14} /> : <Download size={14} />}
+          {exporting ? "正在生成 PDF" : includeAnswers ? "下载教师版 PDF" : "下载学生版 PDF"}
         </button>
       </div>
     </dialog>

@@ -34,6 +34,7 @@ from providers.teacher_report import normalize_teacher_report
 import case_store
 import batch_store
 from batch_analysis import router as batch_router
+from pdf_export import router as pdf_router
 from app_logging import RequestLoggingMiddleware, configure_logging, log_event
 
 # ---------- 配置 ----------
@@ -75,6 +76,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="智能错题与分层作业助手", version="1.0.0", lifespan=lifespan)
 app.add_middleware(RequestLoggingMiddleware)
 app.include_router(batch_router)
+app.include_router(pdf_router)
 
 app.mount(
     "/assets", StaticFiles(directory=WEB_DIST / "assets", check_dir=False), name="web-assets"
