@@ -21,7 +21,7 @@ class ClassInfo(_ReportModel):
     class_name: Text
     subject: Text
     grade: Text
-    homework_topic: Text
+    homework_topic: Text = Field(max_length=240)
 
 
 class FrequentError(_ReportModel):
@@ -109,6 +109,16 @@ def normalize_teacher_report(
     if not isinstance(report, Mapping) or not isinstance(image_count, int) or image_count < 1:
         raise ProviderResponseError("教师分析报告结构无效，请重新分析")
     ctx = asdict(context) if isinstance(context, AnalysisContext) else {**asdict(AnalysisContext()), **(context or {})}
+    topic = ctx.get("homework_topic")
+    if isinstance(topic, str):
+        topic = topic.strip()
+    if not topic:
+        class_info = report.get("class_info")
+        inferred = class_info.get("homework_topic") if isinstance(class_info, Mapping) else None
+        topic = inferred.strip() if isinstance(inferred, str) else ""
+        if not topic or len(topic) > 240:
+            topic = "本次作业"
+    ctx["homework_topic"] = topic
     data = dict(report)
     data["class_info"] = ctx
     data["report_title"] = f"{ctx['class_name']} · {ctx['homework_topic']}学情分析"

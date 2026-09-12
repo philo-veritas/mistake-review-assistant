@@ -221,6 +221,14 @@ class OpenAIAnalysisProvider:
 
     def _teacher_messages(self, images: Sequence[Mapping[str, str]], ctx: AnalysisContext) -> list[dict[str, Any]]:
         schema = json.dumps(teacher_report_schema(), ensure_ascii=False, separators=(",", ":"))
+        topic_instruction = (
+            f"教师指定的作业主题：{ctx.homework_topic.strip()}。class_info.homework_topic 必须保留这一主题。"
+            if ctx.homework_topic.strip()
+            else "教师未指定作业主题。请从全部上传作业的标题、题干与知识点提取简短、具体的共同主题，"
+            "写入 class_info.homework_topic，通常为 4 到 20 字，不超过 240 字。"
+            "多张作业主题不同时概括为综合主题，不要只采用第一张图片的标题。"
+            "不要从班级或年级猜测主题；图片内容可辨认但无法确定主题时填写“本次作业”。"
+        )
         instruction = (
             "你是一名教师备课助手。请分析这批作业图片，返回严格 JSON 对象，不要 Markdown。"
             f"共 {len(images)} 张图片，一张图片代表一份学生作业。"
@@ -234,7 +242,8 @@ class OpenAIAnalysisProvider:
             "每层 questions 必须有 1 到 3 道题；每题包含 question_type、question_content、options、answer、"
             "analysis、knowledge_point、difficulty，difficulty 为 1 到 5；选择题必须正好提供四个选项。"
             "非选择题 options 必须为空数组，所有题干、选项、答案、解析和知识点均不得为空。"
-            f"班级：{ctx.class_name}；学科：{ctx.subject}；年级：{ctx.grade}；作业主题：{ctx.homework_topic}。"
+            f"班级：{ctx.class_name}；学科：{ctx.subject}；年级：{ctx.grade}。"
+            f"{topic_instruction}"
             f"final_report 字段内部须遵循以下 JSON Schema：{schema}"
         )
         return [{"role": "user", "content": [{"type": "text", "text": instruction}, *self._image_parts(images)]}]

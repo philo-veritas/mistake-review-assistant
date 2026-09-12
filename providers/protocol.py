@@ -25,7 +25,7 @@ class AnalysisContext:
     subject: str = "数学"
     grade: str = "小学"
     class_name: str = "本班"
-    homework_topic: str = "本次作业"
+    homework_topic: str = ""
 
 
 @dataclass(frozen=True)

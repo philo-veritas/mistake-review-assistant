@@ -75,6 +75,24 @@ class TeacherReportTests(unittest.TestCase):
             with self.subTest(count=count), self.assertRaises(ProviderResponseError):
                 self.normalize()
 
+    def test_topic_is_inferred_only_when_teacher_leaves_it_blank(self) -> None:
+        self.report["class_info"].update(homework_topic="  分数乘除法  ", class_name="模型猜测的班级")
+        context = AnalysisContext(class_name="教师指定班级", homework_topic=" ")
+        result = normalize_teacher_report(self.report, context, 2)
+        self.assertEqual(result["class_info"]["homework_topic"], "分数乘除法")
+        self.assertEqual(result["class_info"]["class_name"], "教师指定班级")
+        self.assertEqual(result["report_title"], "教师指定班级 · 分数乘除法学情分析")
+        self.assertEqual(normalize_teacher_report(result, context, 2), result)
+        manual = normalize_teacher_report(self.report, self.context, 2)
+        self.assertEqual(manual["class_info"]["homework_topic"], "分数")
+
+    def test_missing_or_invalid_inferred_topic_keeps_a_generic_topic(self) -> None:
+        for topic in (None, "", " ", ["分数"], "题" * 241):
+            with self.subTest(topic=topic):
+                self.report["class_info"]["homework_topic"] = topic
+                result = normalize_teacher_report(self.report, AnalysisContext(), 1)
+                self.assertEqual(result["class_info"]["homework_topic"], "本次作业")
+
     def test_unknown_statistics_remain_null_and_bad_rates_rejected(self) -> None:
         self.report["overall_data_overview"]["accuracy_rate"] = None
         self.report["weak_knowledge_points_ranking"][0]["error_rate"] = None

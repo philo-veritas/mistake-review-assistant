@@ -99,7 +99,11 @@ export default function UploadDialog({ onClose, onComplete }) {
     const context = Object.fromEntries(
       Object.entries(meta).map(([key, value]) => [key, value.trim()]),
     );
-    if (Object.values(context).some((value) => !value))
+    if (
+      Object.entries(context).some(
+        ([key, value]) => key !== "homework_topic" && !value,
+      )
+    )
       return setError("请填写完整的班级与作业信息。");
     lock.current = true;
     setBusy(true);
@@ -179,7 +183,7 @@ export default function UploadDialog({ onClose, onComplete }) {
             {[
               ["class_name", "班级"],
               ["grade", "年级"],
-              ["homework_topic", "作业主题"],
+              ["homework_topic", "作业主题（选填）"],
             ].map(([key, label]) => (
               <label
                 className={key === "homework_topic" ? "wide field" : "field"}
@@ -187,7 +191,7 @@ export default function UploadDialog({ onClose, onComplete }) {
               >
                 {label}
                 <input
-                  required
+                  required={key !== "homework_topic"}
                   maxLength={240}
                   value={meta[key]}
                   onChange={(event) =>
@@ -200,7 +204,7 @@ export default function UploadDialog({ onClose, onComplete }) {
                     key === "class_name"
                       ? "六年级二班"
                       : key === "homework_topic"
-                        ? "分数乘除法"
+                        ? "自动识别"
                         : ""
                   }
                 />

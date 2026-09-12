@@ -77,7 +77,7 @@ async def _analyze_images(
         subject=meta.get("subject") or DEFAULT_SUBJECT,
         grade=meta.get("grade") or DEFAULT_GRADE,
         class_name=meta.get("class_name") or DEFAULT_CLASS_NAME,
-        homework_topic=meta.get("homework_topic") or user_note or DEFAULT_HOMEWORK_TOPIC,
+        homework_topic=meta.get("homework_topic") or user_note or "",
     )
     if AI_PROVIDER == "openai":
         try:
@@ -94,7 +94,7 @@ async def _analyze_images(
         return None, "Coze 未配置，请设置 AI_PROVIDER=openai 或配置 COZE_RUN_BASE / COZE_RUN_TOKEN。"
     url = COZE_TEACHER_URL if role == "teacher" else COZE_STUDENT_URL
     payload = (
-        {"homework_images": file_objs, "class_name": context.class_name, "subject": context.subject, "grade": context.grade, "homework_topic": context.homework_topic}
+        {"homework_images": file_objs, "class_name": context.class_name, "subject": context.subject, "grade": context.grade, "homework_topic": context.homework_topic or DEFAULT_HOMEWORK_TOPIC}
         if role == "teacher"
         else {"images": file_objs, "subject": context.subject, "grade": context.grade}
     )
@@ -175,7 +175,7 @@ async def analyze_case(request: Request) -> Response:
         return JSONResponse({"error": "班级与作业信息格式无效。"}, status_code=400)
     meta = {}
     defaults = {"class_name": DEFAULT_CLASS_NAME, "subject": DEFAULT_SUBJECT,
-                "grade": DEFAULT_GRADE, "homework_topic": DEFAULT_HOMEWORK_TOPIC}
+                "grade": DEFAULT_GRADE, "homework_topic": ""}
     for key, default in defaults.items():
         value = supplied_meta.get(key)
         if value is None or (isinstance(value, str) and not value.strip()):
@@ -195,6 +195,7 @@ async def analyze_case(request: Request) -> Response:
         )
     except ProviderError:
         return await _analysis_fallback_or_error(meta, len(images))
+    meta["homework_topic"] = report["class_info"]["homework_topic"]
     case = await case_store.create_case(report, meta)
     return JSONResponse(case, status_code=201)
 
@@ -210,6 +211,7 @@ async def _analysis_fallback_or_error(meta: dict[str, str], image_count: int) ->
     if not DEMO_FALLBACK_ENABLED:
         return JSONResponse({"error": "分析服务暂时不可用，请稍后重试。"}, status_code=502)
     try:
+        meta = {**meta, "homework_topic": meta.get("homework_topic") or DEFAULT_HOMEWORK_TOPIC}
         report = normalize_teacher_report(
             case_store._demo_report(), AnalysisContext(**meta), image_count
         )
