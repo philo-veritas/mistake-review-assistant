@@ -1,0 +1,11 @@
+[project]
+requires = ["python-3.12"]
+project_type = "web"
+
+[dev]
+build = ["pip3", "install", "-r", "requirements.txt"]
+run = ["bash", "start.sh"]
+
+[deploy]
+build = ["pip3", "install", "-r", "requirements.txt"]
+run = ["bash", "start.sh"]

@@ -1,0 +1,119 @@
+"""比赛版案例存储：用 SQLite 保存教师审核工作台所需的最小状态。"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sqlite3
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+DB_PATH = Path(os.getenv("SQLITE_DB_PATH", "data/app.db"))
+VALID_STATUSES = frozenset({"reviewing", "approved", "exported"})
+
+
+def _connect() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH, timeout=5)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS analysis_cases (
+            id TEXT PRIMARY KEY, class_name TEXT NOT NULL, subject TEXT NOT NULL,
+            grade TEXT NOT NULL, homework_topic TEXT NOT NULL, source_mode TEXT NOT NULL,
+            report_json TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL
+        )"""
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_analysis_cases_created_at ON analysis_cases(created_at DESC)")
+    return conn
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _demo_report() -> dict[str, Any]:
+    return {
+        "report_title": "六年级二班 · 分数单元学情分析",
+        "class_info": {"class_name": "六年级二班", "subject": "数学", "grade": "六年级", "homework_topic": "分数乘除法"},
+        "overall_data_overview": {"total_students": 24, "accuracy_rate": 0.71, "average_score": 82, "high_frequency_errors": [{"knowledge_point": "分数乘法", "error_rate": 0.38, "common_error_type": "约分遗漏"}, {"knowledge_point": "单位换算", "error_rate": 0.29, "common_error_type": "进率混淆"}]},
+        "weak_knowledge_points_ranking": [{"knowledge_point": "分数乘法", "error_rate": 0.38, "typical_errors": ["分子分母未约分", "带分数没有先化假分数"]}, {"knowledge_point": "单位换算", "error_rate": 0.29, "typical_errors": ["长度单位进率记忆不牢"]}],
+        "student_tier_list": {"A": {"student_count": 6, "label": "拓展挑战"}, "B": {"student_count": 11, "label": "巩固提升"}, "C": {"student_count": 7, "label": "基础巩固"}},
+        "layered_homework": {
+            "A": {"label": "拓展挑战", "questions": [{"question_number": 1, "question_type": "解答题", "question_content": "一项工程，甲单独完成需要 $\\frac{3}{5}$ 天，乙单独完成需要 $\\frac{4}{5}$ 天。两人合作需要多少天？", "options": [], "answer": "$\\frac{12}{11}$ 天", "analysis": "先求每天完成的工作量，再求合作时间。", "knowledge_point": "分数应用", "difficulty": 5}]},
+            "B": {"label": "巩固提升", "questions": [{"question_number": 1, "question_type": "选择题", "question_content": "$\\frac{2}{3}\\times\\frac{9}{10}$ 的结果是（ ）。", "options": ["A. $\\frac{3}{5}$", "B. $\\frac{2}{5}$", "C. $\\frac{3}{10}$", "D. $\\frac{9}{15}$"], "answer": "A", "analysis": "先约分，再进行分子与分母相乘。", "knowledge_point": "分数乘法", "difficulty": 3}]},
+            "C": {"label": "基础巩固", "questions": [{"question_number": 1, "question_type": "填空题", "question_content": "$\\frac{3}{4}\\times 8=\\underline{\\hspace{1cm}}$。", "options": [], "answer": "6", "analysis": "8 与 4 约分后，3×2=6。", "knowledge_point": "分数乘整数", "difficulty": 2}]},
+        },
+        "teaching_suggestions": ["用 5 分钟示范“先约分后计算”的标准步骤。", "将单位换算错误学生安排同伴互助，再用一道变式题复测。", "A 层增加综合应用题，避免只做重复计算。"],
+    }
+
+
+def _save_sync(case_id: str, report: dict[str, Any], *, source_mode: str = "demo", context: dict[str, str] | None = None) -> dict[str, Any]:
+    ctx = context or {}
+    # Empty strings should behave like omitted context values; this keeps live
+    # cases readable when a client only supplies a subset of metadata.
+    row = {
+        "id": case_id,
+        "class_name": str(ctx.get("class_name") or "六年级二班"),
+        "subject": str(ctx.get("subject") or "数学"),
+        "grade": str(ctx.get("grade") or "六年级"),
+        "homework_topic": str(ctx.get("homework_topic") or "分数乘除法"),
+        "source_mode": source_mode,
+        "report_json": json.dumps(report, ensure_ascii=False),
+        "status": "reviewing",
+        "created_at": _now(),
+    }
+    with _connect() as conn:
+        conn.execute("INSERT OR REPLACE INTO analysis_cases VALUES (:id,:class_name,:subject,:grade,:homework_topic,:source_mode,:report_json,:status,:created_at)", row)
+        conn.commit()
+    return {**row, "report": report}
+
+
+async def create_demo_case() -> dict[str, Any]:
+    return await asyncio.to_thread(_save_sync, "demo-" + uuid.uuid4().hex[:8], _demo_report())
+
+
+async def create_case(report: dict[str, Any], context: dict[str, str]) -> dict[str, Any]:
+    return await asyncio.to_thread(_save_sync, "live-" + uuid.uuid4().hex[:8], report, source_mode="live", context=context)
+
+
+def _get_sync(case_id: str) -> dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM analysis_cases WHERE id = ?", (case_id,)).fetchone()
+    if not row:
+        return None
+    data = dict(row)
+    data["report"] = json.loads(data.pop("report_json"))
+    return data
+
+
+async def get_case(case_id: str) -> dict[str, Any] | None:
+    return await asyncio.to_thread(_get_sync, case_id)
+
+
+def _list_sync() -> list[dict[str, Any]]:
+    with _connect() as conn:
+        rows = conn.execute("SELECT id,class_name,subject,grade,homework_topic,source_mode,status,created_at FROM analysis_cases ORDER BY datetime(created_at) DESC LIMIT 20").fetchall()
+    return [dict(row) for row in rows]
+
+
+async def list_cases() -> list[dict[str, Any]]:
+    return await asyncio.to_thread(_list_sync)
+
+
+async def update_case(case_id: str, report: dict[str, Any], status: str = "reviewing") -> dict[str, Any] | None:
+    if not isinstance(report, dict) or not report:
+        raise ValueError("report must be a non-empty object")
+    if status not in VALID_STATUSES:
+        raise ValueError("invalid case status")
+
+    def _update() -> dict[str, Any] | None:
+        with _connect() as conn:
+            conn.execute("UPDATE analysis_cases SET report_json=?, status=? WHERE id=?", (json.dumps(report, ensure_ascii=False), status, case_id))
+            conn.commit()
+        return _get_sync(case_id)
+    return await asyncio.to_thread(_update)

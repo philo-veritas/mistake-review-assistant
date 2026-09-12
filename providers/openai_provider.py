@@ -1,0 +1,165 @@
+"""OpenAI-compatible implementation of :class:`AnalysisProvider`.
+
+The implementation intentionally uses ``httpx`` directly.  This keeps the
+runtime small and leaves the rest of the application independent of the
+OpenAI SDK.  The model is asked for JSON and the response is validated enough
+to provide a predictable ``report``/``final_report`` envelope; domain-level
+validation can be added by the caller later.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+import httpx
+from dotenv import load_dotenv
+
+from .protocol import (
+    AnalysisContext,
+    ProviderConfigurationError,
+    ProviderError,
+    ProviderResponseError,
+    StudentAnalysis,
+    TeacherAnalysis,
+)
+
+
+class OpenAIAnalysisProvider:
+    """Call an OpenAI-compatible vision chat endpoint and parse JSON results."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        model: str | None = None,
+        endpoint: str | None = None,
+        timeout: float | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+        self.api_key = api_key if api_key is not None else (
+            os.getenv("TUZI_API_KEY") or os.getenv("OPENAI_API_KEY", "")
+        )
+        self.model = model or os.getenv("OPENAI_ANALYSIS_MODEL", "deepseek-v4.1-flash")
+        self.endpoint = endpoint or os.getenv(
+            "OPENAI_CHAT_URL",
+            f"{os.getenv('TUZI_API_BASE', 'https://api.tu-zi.com/v1').rstrip('/')}/chat/completions",
+        )
+        self.timeout = timeout or float(os.getenv("OPENAI_TIMEOUT_SECONDS", "120"))
+        # Optional transport keeps the provider easy to test with
+        # ``httpx.MockTransport`` without making network calls.
+        self.transport = transport
+
+    async def analyze_student(
+        self,
+        images: Sequence[Mapping[str, str]],
+        context: AnalysisContext | None = None,
+    ) -> StudentAnalysis:
+        self._validate_images(images)
+        ctx = context or AnalysisContext()
+        payload = await self._request_json(
+            self._student_messages(images, ctx),
+            purpose="student analysis",
+        )
+        report = payload.get("report") if isinstance(payload.get("report"), dict) else payload
+        return StudentAnalysis(report=dict(report), raw=payload)
+
+    async def analyze_teacher(
+        self,
+        images: Sequence[Mapping[str, str]],
+        context: AnalysisContext | None = None,
+    ) -> TeacherAnalysis:
+        self._validate_images(images)
+        ctx = context or AnalysisContext()
+        payload = await self._request_json(
+            self._teacher_messages(images, ctx),
+            purpose="teacher analysis",
+        )
+        report = (
+            payload.get("final_report")
+            if isinstance(payload.get("final_report"), dict)
+            else payload
+        )
+        return TeacherAnalysis(final_report=dict(report), raw=payload)
+
+    async def _request_json(self, messages: list[dict[str, Any]], *, purpose: str) -> dict[str, Any]:
+        if not self.api_key:
+            raise ProviderConfigurationError(
+                "TUZI_API_KEY is not configured; set it in the server environment "
+                "before using the configured vision model."
+            )
+        body = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": 0.2,
+            "response_format": {"type": "json_object"},
+        }
+        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
+                response = await client.post(self.endpoint, headers=headers, json=body)
+        except (httpx.HTTPError, TimeoutError) as exc:
+            raise ProviderError(f"OpenAI {purpose} request failed: {exc}") from exc
+        if response.status_code >= 400:
+            detail = response.text[:500]
+            raise ProviderError(f"OpenAI {purpose} returned HTTP {response.status_code}: {detail}")
+        try:
+            envelope = response.json()
+            content = envelope["choices"][0]["message"]["content"]
+            if isinstance(content, list):
+                content = "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
+            if not isinstance(content, str):
+                raise TypeError("message content is not text")
+            parsed = json.loads(self._strip_code_fence(content))
+        except (ValueError, TypeError, KeyError, IndexError, json.JSONDecodeError) as exc:
+            raise ProviderResponseError(f"OpenAI {purpose} returned invalid JSON") from exc
+        if not isinstance(parsed, dict):
+            raise ProviderResponseError(f"OpenAI {purpose} JSON root must be an object")
+        return parsed
+
+    @staticmethod
+    def _validate_images(images: Sequence[Mapping[str, str]]) -> None:
+        if not images or not any(isinstance(image, Mapping) and image.get("url") for image in images):
+            raise ProviderResponseError("至少需要一张有效图片")
+
+    @staticmethod
+    def _strip_code_fence(content: str) -> str:
+        text = content.strip()
+        if text.startswith("```") and text.endswith("```"):
+            text = text[3:-3].strip()
+            if text.lower().startswith("json"):
+                text = text[4:].lstrip()
+        return text
+
+    @staticmethod
+    def _image_parts(images: Sequence[Mapping[str, str]]) -> list[dict[str, Any]]:
+        parts: list[dict[str, Any]] = []
+        for image in images:
+            url = image.get("url", "")
+            if url:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+        return parts
+
+    def _student_messages(self, images: Sequence[Mapping[str, str]], ctx: AnalysisContext) -> list[dict[str, Any]]:
+        instruction = (
+            "你是一名小学教师助手。请分析上传的学生错题图片，返回严格 JSON 对象，不要 Markdown。"
+            "对象应包含 report 字段；report 至少包含 original_question、knowledge_point、error_reason、"
+            "learning_suggestions、similar_questions。similar_questions 为题目对象数组，每题包含题型、题干、"
+            "可选项、答案和解析。"
+            f"学科：{ctx.subject}；年级：{ctx.grade}。"
+        )
+        return [{"role": "user", "content": [{"type": "text", "text": instruction}, *self._image_parts(images)]}]
+
+    def _teacher_messages(self, images: Sequence[Mapping[str, str]], ctx: AnalysisContext) -> list[dict[str, Any]]:
+        instruction = (
+            "你是一名教师备课助手。请分析这批作业图片，返回严格 JSON 对象，不要 Markdown。"
+            "对象应包含 final_report 字段，包含 overall_data_overview、weak_knowledge_points_ranking、"
+            "student_tier_list、layered_homework、teaching_suggestions。layered_homework 提供 A、B、C 三层，"
+            "每层 questions 为题目对象数组；每题包含 question_type、question_content、options、answer、"
+            "analysis、knowledge_point、difficulty。"
+            f"班级：{ctx.class_name}；学科：{ctx.subject}；年级：{ctx.grade}；作业主题：{ctx.homework_topic}。"
+        )
+        return [{"role": "user", "content": [{"type": "text", "text": instruction}, *self._image_parts(images)]}]
