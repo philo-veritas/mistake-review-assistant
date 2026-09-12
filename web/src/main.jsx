@@ -1,6 +1,11 @@
-import React from "react";
+import React, { lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
-import App from "./App.jsx";
 import "./styles.css";
 
-createRoot(document.getElementById("root")).render(<App />);
+const Page = window.location.pathname.replace(/\/$/, "") === "/student"
+  ? lazy(() => import("./StudentApp.jsx"))
+  : lazy(() => import("./App.jsx"));
+
+createRoot(document.getElementById("root")).render(
+  <Suspense fallback={<p role="status" className="page-loading">正在打开作业工作区……</p>}><Page /></Suspense>,
+);

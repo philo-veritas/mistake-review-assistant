@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from playwright.async_api import Error as BrowserError, Route, async_playwright
 
 import case_store
+import student_store
 from app_logging import log_event
 
 router = APIRouter()
@@ -127,6 +128,15 @@ async def render_pdf(document: str, image_urls: set[str]) -> bytes:
 
 @router.post("/api/cases/{case_id}/pdf")
 async def export_case_pdf(case_id: str, request: Request) -> Response:
+    return await _export_pdf(case_id, request, student=False)
+
+
+@router.post("/api/student/homework/{work_id}/pdf")
+async def export_student_pdf(work_id: str, request: Request) -> Response:
+    return await _export_pdf(work_id, request, student=True)
+
+
+async def _export_pdf(case_id: str, request: Request, *, student: bool) -> Response:
     if _export_lock.locked():
         return JSONResponse({"error": "另一份 PDF 正在生成，请稍后重试。"}, status_code=429)
     async with _export_lock:
@@ -144,9 +154,16 @@ async def export_case_pdf(case_id: str, request: Request) -> Response:
         except (ValueError, UnicodeDecodeError):
             return JSONResponse({"error": "导出内容无效，请刷新后重试。"}, status_code=400)
         del body
-        case = await case_store.get_case(case_id)
+        case = await student_store.get(case_id) if student else await case_store.get_case(case_id)
         if not case:
             return JSONResponse({"error": "案例不存在"}, status_code=404)
+        if student and (case["status"] != "ready" or not case.get("report")):
+            return JSONResponse({"error": "作业及所需配图尚未完成，请完成后导出。"}, status_code=409)
+        if student and any(
+            question["illustration_required"] and not question.get("illustration_url")
+            for layer in case["report"]["layered_homework"].values() for question in layer["questions"]
+        ):
+            return JSONResponse({"error": "题目所需配图缺失，请重试配图后导出。"}, status_code=409)
         image_urls = {
             question["illustration_url"]
             for layer in case["report"].get("layered_homework", {}).values()
@@ -164,7 +181,9 @@ async def export_case_pdf(case_id: str, request: Request) -> Response:
         log_event(logging.INFO, "pdf.completed", case_id=case_id,
                   elapsed_ms=round((time.monotonic() - started) * 1000), pdf_bytes=len(pdf))
         info = case["report"].get("class_info", {})
-        filename = f"{info.get('class_name') or '分层作业'}-{'教师版' if payload['include_answers'] else '学生版'}.pdf"
+        title = info.get("homework_topic") if student else info.get("class_name")
+        kind = ("答案解析版" if payload["include_answers"] else "练习版") if student else ("教师版" if payload["include_answers"] else "学生版")
+        filename = f"{title or '分层作业'}-{kind}.pdf"
         return Response(pdf, media_type="application/pdf", headers={
             "Content-Disposition": f"attachment; filename=worksheet.pdf; filename*=UTF-8''{quote(filename, safe='')}",
             "Cache-Control": "no-store",

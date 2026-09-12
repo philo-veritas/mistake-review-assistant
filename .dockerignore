@@ -9,6 +9,8 @@
 !case_store.py
 !db.py
 !pdf_export.py
+!student_api.py
+!student_store.py
 !providers/
 !providers/**
 providers/**/__pycache__/

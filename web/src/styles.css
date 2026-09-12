@@ -81,6 +81,7 @@ button {
   align-items: center;
   gap: 12px;
 }
+.workspace-link { display: inline-flex; align-items: center; gap: 6px; text-decoration: none; }
 .live-badge {
   font:
     500 10px ui-monospace,

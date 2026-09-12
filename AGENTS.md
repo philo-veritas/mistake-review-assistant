@@ -18,6 +18,8 @@
 ├── batch_analysis.py    # 单页批量任务路由、并发与重试控制
 ├── batch_store.py       # SQLite 批量任务进度及逐份结果，不存原图
 ├── pdf_export.py        # 按需启动 Chromium 生成 A4 PDF，限制单份并发
+├── student_api.py       # 学生单次多页作业分析、后台自动配图及重试
+├── student_store.py     # SQLite 学生作业与配图进度，不存上传原图
 ├── db.py                # SQLite 学生错题与班级聚合查询
 ├── providers/           # OpenAI 兼容模型 Provider
 ├── web/
@@ -85,7 +87,7 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 
 ## 前端实现约束
 
-- 首屏为教师工作台。学生账号、学生门户、角色选择弹窗不属于当前前端功能。
+- `/` 首屏为教师工作台，`/student` 为学生作业本；不弹角色选择。独立账号及用户隔离仍待实施，见 `docs/FUTURE_PLAN.md`。
 - 分层语义固定为 A「学有余力」、B「中等水平」、C「基础薄弱」，显示顺序始终 A → B → C。
 - 审核进度显示每层总题数、已审核数和待审核数；每题导航提供明确的审核文字状态。
 - 修改已审核题目后重新标记为待审核。切换层级、题目或案例时，应保留当前页面中的编辑草稿。
@@ -103,6 +105,10 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 - 视觉细节以 `DESIGN.md` 和 `web/src/styles.css` 为准。工具图标使用 Lucide，保持桌面和移动端文字、控件与图片无溢出。
 
 ## 数据层
+
+学生端上传同一个人的同一次作业，允许 1 至 6 页，不能套用教师批量「一张图一份作业」假设。`student_homework` 保存个人报告及 analyzing、illustrating、ready、failed、illustration_failed 状态，不进入教师案例列表。使用独立的 `providers/student_report.py` 校验逐题结果、个人建议和 A/B/C 练习，不生成班级统计。原图不落盘。
+
+学生无需审核，所需图示按结构化 `illustration_required` 自动生成，不提供生成开关；题干必须包含精确条件。图片下载为 data URL 随报告保存，重试仅补缺失图。`/api/student/homework/{id}/pdf` 仅接受已完成且必要图片齐全的作业。后台任务和重试共用按作业的进程锁，模型调用共用教师批量的两个并发名额；服务启动恢复中断状态。账户未实施前，页面入口和独立数据表不构成用户权限隔离。
 
 `case_store.py` 和 `db.py` 通过 `asyncio.to_thread` 包装 SQLite 同步操作，异步路由中禁止直接执行阻塞数据库调用。SQLite 开启 WAL，数据库路径由 `SQLITE_DB_PATH` 配置。
 
