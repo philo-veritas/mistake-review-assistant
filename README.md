@@ -26,6 +26,7 @@ DEPLOY_RUN_PORT=8767 bash ./start.sh
 | `AI_PROVIDER` | 推荐 `deepseek` 直连官网；`openai` 保留 TuZi 分析，无配置时沿用 `openai` |
 | `DEEPSEEK_API_KEY` | DeepSeek 官网分析凭证，仅后端读取 |
 | `TUZI_API_KEY` | TuZi 插图凭证；`AI_PROVIDER=openai` 时也用于分析 |
+| `VOLCENGINE_API_KEY` | 可选火山 Seedream 插图兜底凭证 |
 | `TUZI_API_BASE` | OpenAI 兼容 API 根地址 |
 | `OPENAI_ANALYSIS_MODEL` | 仅 TuZi 分析使用，默认 `deepseek-v4.1-flash` |
 | `OPENAI_IMAGE_MODEL` | 可选插图模型，默认 `gpt-image-2.5` |
@@ -35,9 +36,15 @@ DEPLOY_RUN_PORT=8767 bash ./start.sh
 
 `AI_PROVIDER=deepseek` 使用官网 `https://api.deepseek.com/chat/completions` 与
 `deepseek-flash`（DeepSeek-V4.1-Flash，支持图片及 JSON 输出），不会沿用 TuZi 的模型别名
-或 `OPENAI_CHAT_URL`。插图始终使用独立的 TuZi 凭证和图片端点。缺少所选服务的凭证时明确
-报错，不会把另一服务的 Key 发过去。官网说明：[模型](https://api-docs.deepseek.com/quick_start/pricing/)、
+或 `OPENAI_CHAT_URL`。作业分析与插图分别使用各自服务的凭证，不会把另一服务的 Key 发过去。
+官网说明：[模型](https://api-docs.deepseek.com/quick_start/pricing/)、
 [图片输入](https://api-docs.deepseek.com/guides/vision)。修改 `.env` 后重启后端。
+
+插图优先调用 TuZi 的 `gpt-image-2.5`。配置 `VOLCENGINE_API_KEY` 后，主模型请求失败、
+超时、凭证缺失或没有返回可用图片时，自动尝试一次火山 `doubao-seedream-5-0-260128`。
+火山请求使用 `2K`、单图、非流式、URL 返回和水印开启；不发送 GPT 专属的 `quality` 参数。
+主模型成功不调用火山；两家都失败时保留现有插图并提示重试。兜底成功沿用现有保存流程，
+目标题目重新进入待审核，不覆盖其他题目或教师修改。插图 URL 的长期有效性由对应服务决定。
 
 演示入口首次创建案例，之后直接打开已有的演示案例，并保留修改、插图及审核状态，不调用模型。若存在多条历史演示案例，则复用最近创建的一条。演示数据与真实模型分析结果会显示不同来源标识。
 
@@ -118,6 +125,11 @@ rg 'provider.request_failed|provider.validation_failed|batch.failed|batch.report
 共 2 次；日志 `provider.request_retry` 记录重试原因，各次共享 `call_id` 并带 `attempt`。
 只重试当前模型调用，已经生成的模板和成功批改结果保留。鉴权、限流/额度及结构校验错误
 不自动重试。重试可能增加一次模型计费和等待时间，持续故障仍需处理服务或网络问题。
+
+插图日志使用 `image.request_started`、`image.request_completed`、`image.request_failed`
+和 `image.fallback`；主模型与兜底共享 `call_id`。日志记录服务、模型、耗时与错误类型，
+不记录提示词、图片 URL、图片数据或凭证。每家图片服务最多请求一次，兜底可能增加一次
+模型计费及最多一个请求超时周期的等待。
 
 ## 验证
 

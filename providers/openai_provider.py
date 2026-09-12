@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import time
 from typing import Any, Mapping, Sequence
+from urllib.parse import urlparse
 import uuid
 
 import httpx
@@ -57,6 +58,7 @@ class OpenAIAnalysisProvider:
         self.image_api_key = image_api_key if image_api_key is not None else (
             api_key if api_key is not None and self.provider_name != "deepseek" else tuzi_key
         )
+        self.volcengine_api_key = os.getenv("VOLCENGINE_API_KEY", "")
         if self.provider_name == "deepseek":
             self.api_key = api_key if api_key is not None else os.getenv("DEEPSEEK_API_KEY", "")
             self.model = model or "deepseek-flash"
@@ -226,24 +228,14 @@ class OpenAIAnalysisProvider:
         size: str = "1024x1024",
         quality: str = "low",
     ) -> dict[str, Any]:
-        """Generate one optional illustration through an OpenAI-compatible API.
-
-        The image endpoint may return either a hosted ``url`` or inline
-        ``b64_json`` data.  The first item is returned unchanged (including
-        optional fields such as ``revised_prompt``) so callers can choose how
-        to persist or display the asset.
-        """
+        """Try the primary image model, then optional Seedream once on failure."""
         if not isinstance(prompt, str) or not prompt.strip():
             raise ProviderResponseError("图片生成提示词不能为空")
         if not isinstance(size, str) or not size.strip():
             raise ProviderResponseError("图片尺寸无效")
         if not isinstance(quality, str) or not quality.strip():
             raise ProviderResponseError("图片质量参数无效")
-        if not self.image_api_key:
-            raise ProviderConfigurationError(
-                "TUZI_API_KEY is not configured; set it in the server environment "
-                "before generating an illustration."
-            )
+        call_id = uuid.uuid4().hex[:12]
         body = {
             "model": self.image_model,
             "prompt": prompt.strip(),
@@ -251,28 +243,78 @@ class OpenAIAnalysisProvider:
             "quality": quality,
             "n": 1,
         }
-        headers = {"Authorization": f"Bearer {self.image_api_key}", "Content-Type": "application/json"}
         try:
-            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
-                response = await client.post(self.image_endpoint, headers=headers, json=body)
-        except (httpx.HTTPError, TimeoutError) as exc:
-            raise ProviderError(f"OpenAI image generation request failed: {exc}") from exc
-        if response.status_code >= 400:
-            detail = response.text[:500]
-            raise ProviderError(
-                f"OpenAI image generation returned HTTP {response.status_code}: {detail}"
+            return await self._generate_image_once(
+                body, endpoint=self.image_endpoint, api_key=self.image_api_key,
+                provider="openai", call_id=call_id,
             )
+        except ProviderError as exc:
+            if not self.volcengine_api_key:
+                raise
+            log_event(logging.WARNING, "image.fallback", call_id=call_id,
+                      from_model=self.image_model, to_model="doubao-seedream-5-0-260128",
+                      code=exc.code, status_code=exc.status_code)
+        return await self._generate_image_once(
+            {"model": "doubao-seedream-5-0-260128", "prompt": prompt.strip(),
+             "sequential_image_generation": "disabled", "response_format": "url",
+             "size": "2K", "stream": False, "watermark": True},
+            endpoint="https://ark.cn-beijing.volces.com/api/v3/images/generations",
+            api_key=self.volcengine_api_key, provider="volcengine", call_id=call_id,
+        )
+
+    async def _generate_image_once(
+        self, body: dict[str, Any], *, endpoint: str, api_key: str, provider: str, call_id: str
+    ) -> dict[str, Any]:
+        started = time.monotonic()
+        details: dict[str, Any] = {"call_id": call_id, "provider": provider, "model": body["model"]}
         try:
-            envelope = response.json()
-        except (ValueError, TypeError) as exc:
-            raise ProviderResponseError("OpenAI image generation returned invalid JSON") from exc
-        data = envelope.get("data") if isinstance(envelope, dict) else None
-        if not isinstance(data, list) or not data or not isinstance(data[0], dict):
-            raise ProviderResponseError("OpenAI image generation response has no image data")
-        item = dict(data[0])
-        if not isinstance(item.get("url"), str) and not isinstance(item.get("b64_json"), str):
-            raise ProviderResponseError("OpenAI image generation response has no url or b64_json")
-        return item
+            if not api_key:
+                raise ProviderConfigurationError("Image provider API key is not configured", code="configuration_error")
+            headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+            log_event(logging.INFO, "image.request_started", **details, timeout_seconds=self.timeout)
+            async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
+                response = await client.post(endpoint, headers=headers, json=body)
+            details.update(status_code=response.status_code, response_bytes=len(response.content))
+            upstream_id = response.headers.get("x-request-id") or response.headers.get("request-id")
+            if upstream_id and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", upstream_id):
+                details["upstream_request_id"] = upstream_id
+            if response.status_code >= 400:
+                raise ProviderError(f"Image generation returned HTTP {response.status_code}",
+                                    code="upstream_http", status_code=response.status_code)
+            try:
+                envelope = response.json()
+            except ValueError:
+                raise ProviderResponseError("Image generation returned invalid JSON", code="invalid_response") from None
+            data = envelope.get("data") if isinstance(envelope, dict) else None
+            if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+                raise ProviderResponseError("Image generation response has no image data", code="invalid_response")
+            item = dict(data[0])
+            url = item.get("url")
+            valid_url = False
+            if isinstance(url, str) and url.strip():
+                try:
+                    parsed = urlparse(url)
+                    valid_url = parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+                except ValueError:
+                    valid_url = False
+                if url.startswith(("data:image/png;base64,", "data:image/jpeg;base64,")):
+                    valid_url = len(url) <= 4 * 1024 * 1024
+            if not valid_url:
+                item.pop("url", None)
+                if not isinstance(item.get("b64_json"), str) or not item["b64_json"].strip():
+                    raise ProviderResponseError("Image generation response has no usable image", code="invalid_response")
+            log_event(logging.INFO, "image.request_completed", **details,
+                      elapsed_ms=round((time.monotonic() - started) * 1000))
+            return item
+        except (httpx.HTTPError, TimeoutError) as exc:
+            code = "timeout" if isinstance(exc, (httpx.TimeoutException, TimeoutError)) else "network_error"
+            log_event(logging.WARNING, "image.request_failed", **details, code=code,
+                      exception_type=type(exc).__name__, elapsed_ms=round((time.monotonic() - started) * 1000))
+            raise ProviderError("Image generation request failed", code=code) from None
+        except ProviderError as exc:
+            log_event(logging.WARNING, "image.request_failed", **details, code=exc.code,
+                      elapsed_ms=round((time.monotonic() - started) * 1000))
+            raise
 
     async def _request_json(self, messages: list[dict[str, Any]], *, purpose: str) -> dict[str, Any]:
         call_id = uuid.uuid4().hex[:12]
