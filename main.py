@@ -49,6 +49,12 @@ DEFAULT_CLASS_NAME = "本班"
 DEFAULT_HOMEWORK_TOPIC = "本次作业"
 MAX_ANALYSIS_IMAGES = 6
 MAX_ANALYSIS_BYTES = 10 * 1024 * 1024
+DEMO_FALLBACK_ENABLED = os.getenv("DEMO_FALLBACK_ENABLED", "1").strip().lower() not in {
+    "0",
+    "false",
+    "no",
+    "off",
+}
 
 app = FastAPI(title="智能错题与分层作业助手", version="1.0.0")
 
@@ -169,17 +175,39 @@ async def analyze_case(request: Request) -> Response:
     try:
         data, err = await _analyze_images("teacher", images, meta, meta["homework_topic"])
     except Exception:
-        return JSONResponse({"error": "分析服务暂时不可用，请稍后重试。"}, status_code=502)
+        data, err = None, "analysis service unavailable"
     if err:
-        return JSONResponse({"error": err}, status_code=502)
+        return await _analysis_fallback_or_error(meta, len(images))
     try:
         report = normalize_teacher_report(
             (data or {}).get("final_report") or data, AnalysisContext(**meta), len(images)
         )
-    except ProviderError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=502)
+    except ProviderError:
+        return await _analysis_fallback_or_error(meta, len(images))
     case = await case_store.create_case(report, meta)
     return JSONResponse(case, status_code=201)
+
+
+async def _analysis_fallback_or_error(meta: dict[str, str], image_count: int) -> Response:
+    """Return a labelled local demo case when the live provider is unavailable.
+
+    Request validation happens before this helper, so malformed or oversized
+    uploads still receive their normal 4xx response. The fallback contains
+    only the bundled, synthetic report and trusted request context; provider
+    errors are deliberately not returned to the browser.
+    """
+    if not DEMO_FALLBACK_ENABLED:
+        return JSONResponse({"error": "分析服务暂时不可用，请稍后重试。"}, status_code=502)
+    try:
+        report = normalize_teacher_report(
+            case_store._demo_report(), AnalysisContext(**meta), image_count
+        )
+        case = await case_store.create_case(report, meta, source_mode="demo_fallback")
+    except Exception:
+        return JSONResponse({"error": "分析服务暂时不可用，请稍后重试。"}, status_code=502)
+    case["fallback"] = True
+    case["notice"] = "实时分析暂不可用，已载入演示案例。"
+    return JSONResponse(case, status_code=201, headers={"X-Analysis-Source": "demo-fallback"})
 
 
 @app.get("/api/cases")

@@ -77,8 +77,25 @@ async def create_demo_case() -> dict[str, Any]:
     return await asyncio.to_thread(_save_sync, "demo-" + uuid.uuid4().hex[:8], _demo_report())
 
 
-async def create_case(report: dict[str, Any], context: dict[str, str]) -> dict[str, Any]:
-    return await asyncio.to_thread(_save_sync, "live-" + uuid.uuid4().hex[:8], report, source_mode="live", context=context)
+async def create_case(
+    report: dict[str, Any],
+    context: dict[str, str],
+    *,
+    source_mode: str = "live",
+) -> dict[str, Any]:
+    """Persist an analysed case.
+
+    ``source_mode`` is kept explicit so a provider failure can persist a
+    clearly labelled, sanitised demonstration case without pretending it was
+    produced by the live model.
+    """
+    return await asyncio.to_thread(
+        _save_sync,
+        ("live-" if source_mode == "live" else "demo-fallback-") + uuid.uuid4().hex[:8],
+        report,
+        source_mode=source_mode,
+        context=context,
+    )
 
 
 def _get_sync(case_id: str) -> dict[str, Any] | None:
