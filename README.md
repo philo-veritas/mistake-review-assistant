@@ -71,6 +71,39 @@ DEPLOY_RUN_PORT=8767 npm --prefix web run dev
 
 `data/app.db` 保存案例、题目审核状态、批量任务结果及历史错题记录，重部署时保留该目录。上传作业图片通过 data URL 发送，不保存原图文件；生成插图的 URL 或 data URL 随案例保存。`.env`、数据库、`node_modules` 与构建产物均不提交到 Git。
 
+## 排查分析失败
+
+通过 `bash ./start.sh` 启动后，应用日志同时输出到终端和 `logs/app.log`。
+单个日志文件最多 5 MiB，保留 3 个轮转备份；日志目录已被 Git 忽略。
+
+```bash
+tail -f logs/app.log
+```
+
+筛选失败记录：
+
+```bash
+rg 'provider.request_failed|provider.validation_failed|batch.failed|batch.report_failed' logs/app.log
+```
+
+`batch.started` 记录 `job_id` 与本批 `item_ids`。同一次浏览器请求中的日志共享
+`request_id`，应用正常返回的响应头 `X-Request-ID` 也会返回该编号；每次上游模型请求另有 `call_id`。
+按对应编号搜索即可串起模板提取、批改或报告生成过程。轮询进度的成功请求不写应用日志。
+
+日志包括模型、图片数量、请求字节数、耗时、HTTP 状态、上游请求编号（如有）、
+`finish_reason`、token 用量及结构校验失败的字段位置。不会记录 API Key、请求头、
+图片内容、文件名、班级姓名、提示词、题目答案或模型回复正文。内部异常记录异常类型和
+代码位置，不记录可能夹带用户内容的异常消息。
+
+- `timeout`：模型请求超时。
+- `upstream_http`：查看 `status_code`，如 401/403 鉴权失败、429 限流或额度受限、5xx 上游异常。
+- `truncated_response`：模型因输出长度限制而截断。
+- `invalid_response`：模型响应结构无效，查看 `category`、`results_type` 或校验 `issues`。
+
+批量接口会保存失败状态并返回 HTTP 200，所以仅查看 Uvicorn 的 HTTP 访问记录无法判断
+批改是否成功，应查看 `batch.finished` 的逐份状态和对应失败日志。更新后需重启后端，旧任务
+需要重新选择原图并重试才会产生新的诊断记录。
+
 ## 验证
 
 ```bash

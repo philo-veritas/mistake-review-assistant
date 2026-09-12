@@ -14,6 +14,7 @@ import asyncio
 import base64
 import binascii
 import json
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -33,6 +34,7 @@ from providers.teacher_report import normalize_teacher_report
 import case_store
 import batch_store
 from batch_analysis import router as batch_router
+from app_logging import RequestLoggingMiddleware, configure_logging, log_event
 
 # ---------- 配置 ----------
 BASE_DIR = Path(__file__).resolve().parent
@@ -64,11 +66,14 @@ DEMO_FALLBACK_ENABLED = os.getenv("DEMO_FALLBACK_ENABLED", "1").strip().lower() 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    configure_logging()
     await batch_store.recover_interrupted()
+    log_event(logging.INFO, "application.started")
     yield
 
 
 app = FastAPI(title="智能错题与分层作业助手", version="1.0.0", lifespan=lifespan)
+app.add_middleware(RequestLoggingMiddleware)
 app.include_router(batch_router)
 
 app.mount(

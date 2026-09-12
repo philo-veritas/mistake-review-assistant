@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+import logging
 from typing import Annotated, Any, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
+
+from app_logging import log_event
 
 from .protocol import AnalysisContext, ProviderResponseError
 
@@ -52,14 +55,28 @@ class SubmissionResult(_FactModel):
     questions: list[QuestionResult]
 
 
+class GradingResponse(_FactModel):
+    results: list[SubmissionResult]
+
+
+def _validation_issues(error: ValidationError) -> list[dict[str, Any]]:
+    return [
+        {"path": list(issue["loc"]), "type": issue["type"]}
+        for issue in error.errors(include_input=False, include_context=False, include_url=False)[:20]
+    ]
+
+
 def normalize_template(payload: Mapping[str, Any], context: AnalysisContext) -> dict[str, Any]:
     data = payload.get("template", payload)
     try:
         template = HomeworkTemplate.model_validate(data).model_dump()
-    except ValidationError:
-        raise ProviderResponseError("首张图片无法建立完整题目模板，请更换清晰、完整的作业图片") from None
+    except ValidationError as exc:
+        log_event(logging.WARNING, "provider.validation_failed", stage="template", category="schema",
+                  issues=_validation_issues(exc))
+        raise ProviderResponseError("首张图片无法建立完整题目模板，请更换清晰、完整的作业图片", code="invalid_response") from None
     if context.homework_topic.strip():
         template["homework_topic"] = context.homework_topic.strip()
+    log_event(logging.INFO, "provider.validation_completed", stage="template", question_count=len(template["questions"]))
     return template
 
 
@@ -70,24 +87,31 @@ def normalize_results(
 ) -> list[dict[str, Any]]:
     raw_results = payload.get("results")
     if not isinstance(raw_results, list):
-        raise ProviderResponseError("批量批改结果结构无效，请重试本批作业")
+        log_event(logging.WARNING, "provider.validation_failed", stage="grading", category="results_type",
+                  results_type=type(raw_results).__name__, expected_count=len(item_ids),
+                  known_root_fields=[key for key in ("id", "status", "reason", "questions", "results", "error") if key in payload])
+        raise ProviderResponseError("批量批改结果结构无效，请重试本批作业", code="invalid_response")
     indexed: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for raw in raw_results:
         if isinstance(raw, dict) and isinstance(raw.get("id"), str):
             indexed[raw["id"]].append(raw)
     expected = {question["id"]: question for question in template["questions"]}
     results = []
-    for item_id in item_ids:
+    for item_index, item_id in enumerate(item_ids):
         failure = {"id": item_id, "status": "failed", "reason": "模型未返回唯一、完整的批改结果，请重试", "questions": []}
         matches = indexed[item_id]
         if len(matches) != 1:
+            log_event(logging.WARNING, "provider.validation_failed", stage="grading", category="submission_match",
+                      item_index=item_index, match_count=len(matches), returned_count=len(raw_results))
             results.append(failure)
             continue
+        category = "schema"
         try:
             result = SubmissionResult.model_validate(matches[0]).model_dump()
             if result["status"] == "valid":
                 questions = result["questions"]
                 if len(questions) != len(expected) or {q["question_id"] for q in questions} != set(expected):
+                    category = "question_coverage"
                     raise ValueError("submission must contain every template question once")
                 for question in questions:
                     if expected[question["question_id"]]["reference_answer"] is None:
@@ -100,11 +124,17 @@ def normalize_results(
                     result.update(status="needs_review", reason="作业答案无法可靠判断，请核查图片或参考答案", questions=[])
             else:
                 if not result["reason"].strip():
+                    category = "missing_review_reason"
                     raise ValueError("excluded submissions need an explanation")
                 result["questions"] = []
-        except (ValidationError, ValueError):
+        except (ValidationError, ValueError) as exc:
+            log_event(logging.WARNING, "provider.validation_failed", stage="grading", category=category,
+                      item_index=item_index, expected_questions=len(expected),
+                      issues=_validation_issues(exc) if isinstance(exc, ValidationError) else [])
             result = failure
         results.append(result)
+    log_event(logging.INFO, "provider.validation_completed", stage="grading", expected_count=len(item_ids),
+              returned_count=len(raw_results), states=dict(Counter(result["status"] for result in results)))
     return results
 
 

@@ -5,16 +5,19 @@ import asyncio
 import base64
 import binascii
 import json
+import logging
 import weakref
 from collections import Counter
+from time import monotonic
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import batch_store
+from app_logging import exception_details, log_event
 from providers import AnalysisContext, OpenAIAnalysisProvider
-from providers.protocol import ProviderResponseError
+from providers.protocol import ProviderConfigurationError, ProviderError, ProviderResponseError
 from providers.batch_report import aggregate_results
 
 router = APIRouter(prefix="/api/analysis-jobs")
@@ -36,6 +39,22 @@ class Metadata(BaseModel):
 
 def _provider() -> OpenAIAnalysisProvider:
     return OpenAIAnalysisProvider()
+
+
+def _failure_reason(exc: ProviderError, *, template_ready: bool) -> str:
+    if isinstance(exc, ProviderConfigurationError):
+        return "分析服务未配置，请检查服务端模型凭证。"
+    if exc.code == "timeout":
+        return "模型响应超时，请重试本批作业。"
+    if exc.status_code in {401, 403}:
+        return "模型服务鉴权失败，请检查服务端 API 凭证或权限。"
+    if exc.status_code == 429:
+        return "模型服务限流或额度受限，请稍后重试并检查服务端日志。"
+    if exc.code == "truncated_response":
+        return "模型输出被截断，请重试本批作业。"
+    if isinstance(exc, ProviderResponseError):
+        return "本批识别结果不完整，请重试。" if template_ready else "无法建立完整题目模板，请替换第一张图片或将其排除。"
+    return "分析服务暂不可用，请重试。"
 
 
 def _lock(job_id: str) -> asyncio.Lock:
@@ -119,7 +138,9 @@ async def create_job(request: Request) -> dict[str, Any]:
             raise ValueError
     except (ValidationError, ValueError):
         raise HTTPException(400, "请填写班级信息，并选择 1 至 60 张作业图片。") from None
-    return _public(await batch_store.create(meta, names))
+    job = await batch_store.create(meta, names)
+    log_event(logging.INFO, "batch.created", job_id=job["id"], image_count=len(names))
+    return _public(job)
 
 
 @router.get("/{job_id}")
@@ -159,34 +180,55 @@ async def analyze_batch(job_id: str, request: Request) -> dict[str, Any]:
             items[image["id"]].update(status="processing", reason="", questions=[], name=image["name"])
         job.update(status="analyzing", error="")
         context = AnalysisContext(**job["meta"])
+        started = monotonic()
+        item_ids = [image["id"] for image in images]
+        stage = "save_progress"
+        log_event(logging.INFO, "batch.started", job_id=job_id, item_ids=item_ids,
+                  image_count=len(images), template_ready=bool(job["template"]))
         try:
             await batch_store.save(job)
+            stage = "provider_configuration"
             provider = _provider()
             if not job["template"]:
+                stage = "template"
                 async with MODEL_SLOTS:
                     template = await provider.build_homework_template(images[0], context)
                 job["template"] = template
+                log_event(logging.INFO, "batch.template_ready", job_id=job_id,
+                          question_count=len(template["questions"]))
                 job["meta"]["homework_topic"] = context.homework_topic or template["homework_topic"]
                 context = AnalysisContext(**job["meta"])
+                stage = "save_template"
                 await batch_store.save(job)
+            stage = "grading"
             async with MODEL_SLOTS:
                 results = await provider.grade_homework_batch(images, job["template"], context)
+            stage = "apply_results"
             for result in results:
                 items[result["id"]].update(result)
-        except ProviderResponseError:
-            reason = "无法建立完整题目模板，请替换第一张图片或将其排除。" if not job["template"] else "本批识别结果不完整，请重试。"
+        except ProviderError as exc:
+            log_event(logging.WARNING, "batch.failed", job_id=job_id, item_ids=item_ids,
+                      stage=stage, **exception_details(exc))
+            reason = _failure_reason(exc, template_ready=bool(job["template"]))
+            status = "needs_review" if isinstance(exc, ProviderResponseError) and not job["template"] else "failed"
             for image in images:
-                items[image["id"]].update(status="needs_review" if not job["template"] else "failed", reason=reason)
-        except Exception:
+                items[image["id"]].update(status=status, reason=reason)
+        except Exception as exc:
+            log_event(logging.ERROR, "batch.failed", job_id=job_id, item_ids=item_ids,
+                      stage=stage, **exception_details(exc))
             for image in images:
                 items[image["id"]].update(status="failed", reason="分析服务暂不可用，请重试。")
         except asyncio.CancelledError:
+            log_event(logging.WARNING, "batch.cancelled", job_id=job_id, item_ids=item_ids, stage=stage)
             for image in images:
                 items[image["id"]].update(status="failed", reason="请求已中断，请重试。")
             raise
         finally:
             job["status"] = "ready" if job["template"] else "waiting_template"
             await batch_store.save(job)
+            log_event(logging.INFO, "batch.finished", job_id=job_id, item_ids=item_ids,
+                      elapsed_ms=round((monotonic() - started) * 1000),
+                      statuses={item_id: items[item_id]["status"] for item_id in item_ids})
         return _public(job)
 
 
@@ -219,20 +261,30 @@ async def finalize_job(job_id: str) -> dict[str, Any]:
         if any(item["status"] in {"pending", "processing"} for item in job["items"]):
             raise HTTPException(409, "仍有图片待处理，请继续上传或排除后生成报告。")
         job.update(status="finalizing", error="")
+        started = monotonic()
+        stage = "save_progress"
+        log_event(logging.INFO, "batch.report_started", job_id=job_id)
         try:
             await batch_store.save(job)
+            stage = "aggregate"
             aggregate = aggregate_results(job["template"], job["items"])
+            stage = "report"
             async with MODEL_SLOTS:
                 report = await _provider().generate_batch_report(job["template"], aggregate, AnalysisContext(**job["meta"]))
             report["batch_job_id"] = job["id"]
+            stage = "save_report"
             job = await batch_store.complete(job, report)
         except asyncio.CancelledError:
+            log_event(logging.WARNING, "batch.report_cancelled", job_id=job_id, stage=stage)
             persisted = await batch_store.get(job_id)
             if not persisted or persisted["status"] != "completed":
                 job.update(status="ready", error="报告生成中断，已完成批改仍保留。")
                 await batch_store.save(job)
             raise
-        except Exception:
+        except Exception as exc:
+            log_event(logging.ERROR, "batch.report_failed", job_id=job_id, stage=stage, **exception_details(exc))
             job.update(status="ready", error="报告生成暂未完成，已保留批改结果，请重试生成。")
             await batch_store.save(job)
+        log_event(logging.INFO, "batch.report_finished", job_id=job_id, status=job["status"],
+                  elapsed_ms=round((monotonic() - started) * 1000))
         return _public(job)

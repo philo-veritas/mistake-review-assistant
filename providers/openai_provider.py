@@ -9,14 +9,20 @@ are validated against the workbench contract before they reach storage.
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
+import re
+import time
 from typing import Any, Mapping, Sequence
+import uuid
 
 import httpx
 from dotenv import load_dotenv
 
-from .batch_report import HomeworkTemplate, SubmissionResult, normalize_results, normalize_template
+from app_logging import log_event
+
+from .batch_report import GradingResponse, HomeworkTemplate, normalize_results, normalize_template
 from .protocol import (
     AnalysisContext,
     ProviderConfigurationError,
@@ -136,7 +142,7 @@ class OpenAIAnalysisProvider:
         item_ids = [image["id"] for image in images]
         if len(set(item_ids)) != len(item_ids):
             raise ProviderResponseError("批次图片编号重复")
-        schema = json.dumps(SubmissionResult.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
+        schema = json.dumps(GradingResponse.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
         instruction = (
             "按给定题目模板逐份核对、批改作业，返回严格 JSON 对象，results 数组每张图片一个结果。"
             "每张图片是一份完整作业，结果 id 必须与图片前的编号一致，不得跨图片混用学生答案。"
@@ -150,7 +156,8 @@ class OpenAIAnalysisProvider:
             "error_reason 必须依据可见步骤；没有步骤或不能确定原因时填“错因待确认”，不要臆测学生的心理或知识掌握。"
             "一张图片异常不影响其余图片，每张均需独立返回。无需生成练习、报告或统计。"
             f"学科：{context.subject}；年级：{context.grade}。"
-            f"每个结果遵循此 JSON Schema：{schema}。"
+            "即使只有一张图片，也必须返回 {\"results\":[...]}，不能直接返回单份结果对象。"
+            f"整个响应对象遵循此 JSON Schema：{schema}。"
             f"题目模板：{json.dumps(template, ensure_ascii=False, separators=(',', ':'))}"
         )
         parts: list[dict[str, Any]] = [{"type": "text", "text": instruction}]
@@ -258,10 +265,25 @@ class OpenAIAnalysisProvider:
         return item
 
     async def _request_json(self, messages: list[dict[str, Any]], *, purpose: str) -> dict[str, Any]:
+        started = time.monotonic()
+        details: dict[str, Any] = {
+            "call_id": uuid.uuid4().hex[:12], "purpose": purpose, "model": self.model,
+            "image_count": sum(
+                part.get("type") == "image_url"
+                for message in messages if isinstance(message.get("content"), list)
+                for part in message["content"] if isinstance(part, dict)
+            ),
+        }
+
+        def failure(code: str, category: str, **fields: Any) -> None:
+            log_event(logging.WARNING, "provider.request_failed", **details, code=code,
+                      category=category, elapsed_ms=round((time.monotonic() - started) * 1000), **fields)
+
         if not self.api_key:
+            failure("configuration_error", "missing_api_key")
             raise ProviderConfigurationError(
                 "TUZI_API_KEY is not configured; set it in the server environment "
-                "before using the configured vision model."
+                "before using the configured vision model.", code="configuration_error",
             )
         body = {
             "model": self.model,
@@ -272,24 +294,67 @@ class OpenAIAnalysisProvider:
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
         try:
             async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
-                response = await client.post(self.endpoint, headers=headers, json=body)
-        except (httpx.HTTPError, TimeoutError) as exc:
-            raise ProviderError(f"OpenAI {purpose} request failed: {exc}") from exc
+                request = client.build_request("POST", self.endpoint, headers=headers, json=body)
+                details["request_bytes"] = len(request.content)
+                log_event(logging.INFO, "provider.request_started", **details, timeout_seconds=self.timeout)
+                response = await client.send(request)
+        except (httpx.TimeoutException, TimeoutError) as exc:
+            failure("timeout", "transport", exception_type=type(exc).__name__)
+            raise ProviderError(f"OpenAI {purpose} timed out", code="timeout") from None
+        except httpx.HTTPError as exc:
+            failure("network_error", "transport", exception_type=type(exc).__name__)
+            raise ProviderError(f"OpenAI {purpose} request failed", code="network_error") from None
+        details.update(status_code=response.status_code, response_bytes=len(response.content))
+        upstream_id = response.headers.get("x-request-id") or response.headers.get("request-id")
+        if upstream_id and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", upstream_id):
+            details["upstream_request_id"] = upstream_id
         if response.status_code >= 400:
-            detail = response.text[:500]
-            raise ProviderError(f"OpenAI {purpose} returned HTTP {response.status_code}: {detail}")
+            failure("upstream_http", "http")
+            raise ProviderError(f"OpenAI {purpose} returned HTTP {response.status_code}",
+                                code="upstream_http", status_code=response.status_code)
         try:
             envelope = response.json()
-            content = envelope["choices"][0]["message"]["content"]
-            if isinstance(content, list):
-                content = "".join(str(part.get("text", "")) for part in content if isinstance(part, dict))
-            if not isinstance(content, str):
-                raise TypeError("message content is not text")
+        except ValueError:
+            failure("invalid_response", "envelope_json")
+            raise ProviderResponseError(f"OpenAI {purpose} returned an invalid response envelope", code="invalid_response") from None
+        choices = envelope.get("choices") if isinstance(envelope, dict) else None
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        message = choice.get("message") if isinstance(choice, dict) else None
+        if not isinstance(message, dict):
+            failure("invalid_response", "envelope")
+            raise ProviderResponseError(f"OpenAI {purpose} returned an invalid response envelope", code="invalid_response")
+        finish_reason = choice.get("finish_reason")
+        known_reasons = ("stop", "length", "content_filter", "tool_calls", "function_call")
+        details["finish_reason"] = finish_reason if finish_reason in known_reasons else "unknown"
+        usage = envelope.get("usage")
+        if isinstance(usage, dict):
+            details["usage"] = {
+                key: usage[key] for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+                if type(usage.get(key)) is int and usage[key] >= 0
+            }
+        content = message.get("content")
+        details["content_type"] = type(content).__name__
+        if isinstance(content, list):
+            texts = [part.get("text", "") for part in content if isinstance(part, dict)]
+            content = "".join(texts) if all(isinstance(text, str) for text in texts) else None
+        if isinstance(content, str):
+            details["content_chars"] = len(content)
+        if finish_reason == "length":
+            failure("truncated_response", "completion_length")
+            raise ProviderResponseError(f"OpenAI {purpose} response was truncated", code="truncated_response")
+        if not isinstance(content, str):
+            failure("invalid_response", "content_type")
+            raise ProviderResponseError(f"OpenAI {purpose} returned no text content", code="invalid_response")
+        try:
             parsed = json.loads(self._strip_code_fence(content))
-        except (ValueError, TypeError, KeyError, IndexError, json.JSONDecodeError) as exc:
-            raise ProviderResponseError(f"OpenAI {purpose} returned invalid JSON") from exc
+        except json.JSONDecodeError as exc:
+            failure("invalid_response", "invalid_json", json_line=exc.lineno, json_column=exc.colno)
+            raise ProviderResponseError(f"OpenAI {purpose} returned invalid JSON", code="invalid_response") from None
         if not isinstance(parsed, dict):
-            raise ProviderResponseError(f"OpenAI {purpose} JSON root must be an object")
+            failure("invalid_response", "root", root_type=type(parsed).__name__)
+            raise ProviderResponseError(f"OpenAI {purpose} JSON root must be an object", code="invalid_response")
+        log_event(logging.INFO, "provider.request_completed", **details,
+                  elapsed_ms=round((time.monotonic() - started) * 1000))
         return parsed
 
     @staticmethod

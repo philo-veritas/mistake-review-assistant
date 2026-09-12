@@ -16,7 +16,7 @@ import batch_analysis
 import batch_store
 import case_store
 import main
-from providers.protocol import ProviderResponseError
+from providers.protocol import ProviderError, ProviderResponseError
 
 
 TEMPLATE = {
@@ -101,6 +101,56 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def exclude(self, job: dict, item_id: str) -> httpx.Response:
         return await self.client.patch(f"/api/analysis-jobs/{job['id']}/items/{item_id}", json={"action": "exclude"})
+
+    async def test_failure_logs_correlate_job_stage_and_request_without_content(self) -> None:
+        job = await self.create(2)
+        self.provider.grade_homework_batch.side_effect = ProviderError(
+            "secret-key and private-homework upstream body", code="timeout"
+        )
+        with self.assertLogs("mistake_review", level="INFO") as captured:
+            response = await self.submit(job, "1")
+        self.assertEqual(response.json()["items"][0]["reason"], "模型响应超时，请重试本批作业。")
+        self.assertIsNotNone(response.json()["template"])
+        events = [json.loads(record.getMessage()) for record in captured.records]
+        self.assertTrue(all(event["request_id"] == response.headers["x-request-id"] for event in events))
+        failure = next(event for event in events if event["event"] == "batch.failed")
+        self.assertEqual(failure["job_id"], job["id"])
+        self.assertEqual(failure["item_ids"], ["1"])
+        self.assertEqual(failure["stage"], "grading")
+        self.assertEqual(failure["error_code"], "timeout")
+        for private in ("secret-key", "private-homework", self.image, "六年级测试班", "作业-1.png"):
+            self.assertNotIn(private, "\n".join(captured.output))
+        with self.assertLogs("mistake_review", level="INFO") as captured_retry:
+            retry = await self.submit(job, "1")
+        self.assertNotEqual(response.headers["x-request-id"], retry.headers["x-request-id"])
+        self.assertTrue(all(json.loads(record.getMessage())["request_id"] == retry.headers["x-request-id"]
+                            for record in captured_retry.records))
+
+    async def test_upstream_failures_have_distinct_actionable_reasons(self) -> None:
+        for exception, text in (
+            (ProviderError("private", code="http_error", status_code=401), "鉴权失败"),
+            (ProviderError("private", code="http_error", status_code=429), "限流或额度受限"),
+            (ProviderResponseError("private", code="truncated_response"), "输出被截断"),
+        ):
+            with self.subTest(code=exception.code, status_code=exception.status_code):
+                job = await self.create(1)
+                self.provider.grade_homework_batch.side_effect = exception
+                with self.assertLogs("mistake_review", level="INFO"):
+                    response = await self.submit(job, "1")
+                self.assertEqual(response.json()["items"][0]["status"], "failed")
+                self.assertIn(text, response.json()["items"][0]["reason"])
+
+    async def test_internal_failures_log_stack_locations_without_exception_values(self) -> None:
+        job = await self.create(1)
+        self.provider.grade_homework_batch.side_effect = RuntimeError("private-homework")
+        with self.assertLogs("mistake_review", level="INFO") as captured:
+            response = await self.submit(job, "1")
+        events = [json.loads(record.getMessage()) for record in captured.records]
+        failure = next(event for event in events if event["event"] == "batch.failed")
+        self.assertEqual(failure["error_type"], "RuntimeError")
+        self.assertTrue(any(frame["file"] == "batch_analysis.py" for frame in failure["stack"]))
+        self.assertNotIn("private-homework", "\n".join(captured.output))
+        self.assertEqual(response.json()["items"][0]["status"], "failed")
 
     def stored_job_count(self) -> int:
         with sqlite3.connect(self.database) as connection:

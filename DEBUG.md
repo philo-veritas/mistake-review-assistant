@@ -52,3 +52,80 @@ All 53 Python tests pass, including both cancellation regressions. Browser
 checks pass for batch retry/replacement/exclusion, refresh during analysis,
 resuming remaining uploads, and preserving drafts after visiting batch history.
 Model responses were mocked; no live recognition-quality claim is made.
+
+# Batch Provider Failures (2026-09-12)
+
+## Observations
+
+The saved eight-image job has a persisted nine-question template. Image 1 and
+images 6-8 failed with the incomplete-result message; images 2-5 failed with the
+service-unavailable message. No originals or raw model responses were retained.
+The first message requires a ProviderResponseError after template creation;
+per-submission validation failures use a different message. The second message
+merges HTTP errors, timeouts and unexpected application exceptions. Existing
+Uvicorn access logs only show HTTP 200 for these saved failure states.
+
+## Hypotheses
+
+1. ROOT HYPOTHESIS: grading returned malformed JSON or the wrong root structure.
+   Supports: only JSON/envelope errors or a non-array results field produce the
+   observed incomplete-result message. Conflicts: raw response is unavailable.
+   Test: mock these cases independently and compare the persisted messages.
+2. Later requests failed at the upstream HTTP or timeout boundary.
+   Supports: they share one four-image batch and generic exception handling.
+   Conflicts: no HTTP status or duration was recorded. Test: inject an HTTP error
+   and timeout independently; make a bounded synthetic live provider probe.
+3. Unexpected application exceptions interrupted grading.
+   Supports: the broad exception handler also hides local failures.
+   Conflicts: template persistence and other batches advanced normally.
+   Test: inspect result mapping, inject an internal exception and compare it with
+   provider failures in diagnostic logs.
+4. Compression alone explains all failures.
+   Supports: uploaded images may lose detail. Conflicts: the template succeeded
+   and unreadable pages should be structured needs_review results, not service
+   exceptions. Test: use a small legible synthetic image without compression.
+
+## Experiments
+
+A read-only MockTransport experiment reproduced the first error using a bare
+submission root instead of results, truncated JSON with finish_reason=length,
+and reasoning-only content. HTTP 429 reproduces the second error. These confirm
+the error boundaries, but do not establish which occurred in the original run.
+Per-item schema issues are ruled out as the source of the first exact message.
+The logging gap is confirmed: all these distinct causes were silently collapsed.
+Metadata-only diagnostics are being added before a synthetic live probe.
+
+Two live requests used a small, legible synthetic two-question image with the
+unchanged configured model and grading prompt. Both returned HTTP 200,
+finish_reason=stop, in 3-4 seconds, but no results array. The second probe
+inspected only known root field types: id=str, status=str, reason=str,
+questions=list. It confirms that the model followed the individual submission
+schema printed in the prompt and omitted the required outer results wrapper.
+No image compression, truncation or HTTP failure was involved in this case.
+
+## Root Cause
+
+The grading prompt provides a single-submission schema while the parser expects
+a batch envelope. This mismatch reproducibly produces the first reported error
+with the configured live API. The original later service exception is not
+recoverable from existing access logs and still requires a retry with diagnostics.
+
+## Fix
+
+Use the complete batch response schema in the grading prompt, retaining strict
+per-submission validation and independent failure handling. Add console and
+rotating-file diagnostics with request/job/stage correlation and bounded,
+content-free metadata; distinguish timeout, authentication, rate limiting and
+truncation in saved failure messages. No speculative retry or model switch.
+
+## Verification
+
+With the fixed schema, the same live synthetic single-image request returned a
+valid results array in 5.4 seconds, correctly classifying one correct answer and
+one wrong answer. A four-image request also passed, with four distinct IDs and
+the expected verdicts, in 7.5 seconds. These small synthetic probes confirm the
+response-contract fix, not recognition quality or latency for real dense pages.
+All 77 Python tests pass, including diagnostics redaction, batch error messages,
+response-schema regression, strict per-image validation and cancellation safety.
+The owned local server was restarted; health check, X-Request-ID response header
+and actual logs/app.log output were verified. No frontend changes were needed.

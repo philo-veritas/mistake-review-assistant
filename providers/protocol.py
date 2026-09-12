@@ -9,6 +9,11 @@ from typing import Any, Mapping, Protocol, Sequence
 class ProviderError(RuntimeError):
     """Base class for errors that can be shown by the application layer."""
 
+    def __init__(self, message: str, *, code: str = "provider_error", status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status_code = status_code
+
 
 class ProviderConfigurationError(ProviderError):
     """The provider is not configured (for example, an API key is missing)."""

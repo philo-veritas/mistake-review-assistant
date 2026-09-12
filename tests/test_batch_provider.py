@@ -145,6 +145,23 @@ class BatchProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("学生手写答案不同是正常情况", content[0]["text"])
         self.assertIn("不能确定原因时填“错因待确认”", content[0]["text"])
 
+    async def test_single_image_prompt_specifies_the_complete_batch_envelope(self) -> None:
+        self.responses.append({"results": [submission("1")]})
+        await self.provider.grade_homework_batch(
+            [{"id": "1", "url": "data:image/png;base64,a"}], template_fixture(), self.context,
+        )
+        instruction = self.requests[0]["messages"][0]["content"][0]["text"]
+        marker = "整个响应对象遵循此 JSON Schema："
+        self.assertIn(marker, instruction)
+        schema, _ = json.JSONDecoder().raw_decode(instruction.split(marker, 1)[1])
+        self.assertEqual(schema["type"], "object")
+        self.assertEqual(schema["required"], ["results"])
+        self.assertEqual(schema["properties"]["results"]["type"], "array")
+        self.assertEqual(schema["properties"]["results"]["items"], {"$ref": "#/$defs/SubmissionResult"})
+        self.assertIn("questions", schema["$defs"]["SubmissionResult"]["required"])
+        with self.assertRaises(ProviderResponseError):
+            normalize_results(submission("1"), ["1"], template_fixture())
+
     async def test_one_text_only_final_generation_cannot_overwrite_computed_statistics(self) -> None:
         template = template_fixture()
         aggregate = aggregate_results(template, [submission("first")])
