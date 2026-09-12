@@ -11,6 +11,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -23,6 +26,7 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from providers import AnalysisContext, OpenAIAnalysisProvider, ProviderError
+from providers.teacher_report import normalize_teacher_report
 import case_store
 
 # ---------- 配置 ----------
@@ -43,6 +47,8 @@ DEFAULT_SUBJECT = "数学"
 DEFAULT_GRADE = "小学"
 DEFAULT_CLASS_NAME = "本班"
 DEFAULT_HOMEWORK_TOPIC = "本次作业"
+MAX_ANALYSIS_IMAGES = 6
+MAX_ANALYSIS_BYTES = 10 * 1024 * 1024
 
 app = FastAPI(title="智能错题与分层作业助手", version="1.0.0")
 
@@ -108,38 +114,71 @@ async def create_demo_case() -> Response:
 
 @app.post("/api/cases/analyze")
 async def analyze_case(request: Request) -> Response:
+    # Bound the request while reading, before JSON/base64 expands it in memory.
+    raw_body = bytearray()
+    async for chunk in request.stream():
+        if len(raw_body) + len(chunk) > MAX_ANALYSIS_BYTES:
+            return JSONResponse({"error": "图片数据超过 10 MB，请减少图片数量后重试。"}, status_code=413)
+        raw_body.extend(chunk)
     try:
-        body = await request.json()
-    except Exception:
+        body = json.loads(raw_body)
+    except (ValueError, UnicodeDecodeError):
         return JSONResponse({"error": "请求数据无效"}, status_code=400)
+    del raw_body
     if not isinstance(body, dict) or not isinstance(body.get("images"), list):
         return JSONResponse({"error": "请提供图片"}, status_code=400)
-    images = [img for img in body["images"] if isinstance(img, dict) and img.get("url")]
-    if not images:
-        return JSONResponse({"error": "请提供至少一张有效图片"}, status_code=400)
-    meta = dict(body.get("meta")) if isinstance(body.get("meta"), dict) else {}
-    # Accept context fields either under ``meta`` (preferred) or at the
-    # request top level so lightweight clients do not need to duplicate the
-    # full envelope.  Explicit non-empty meta values win.
-    for key in ("class_name", "subject", "grade", "homework_topic"):
-        if not str(meta.get(key) or "").strip() and body.get(key) is not None:
-            meta[key] = body.get(key)
+    if not 1 <= len(body["images"]) <= MAX_ANALYSIS_IMAGES:
+        return JSONResponse({"error": "每次请上传 1 至 6 张作业图片。"}, status_code=400)
+    signatures = {
+        "data:image/jpeg;base64": (b"\xff\xd8\xff",),
+        "data:image/png;base64": (b"\x89PNG\r\n\x1a\n",),
+        "data:image/gif;base64": (b"GIF87a", b"GIF89a"),
+        "data:image/webp;base64": (b"RIFF",),
+    }
+    images = []
+    for index, img in enumerate(body["images"], 1):
+        url = img.get("url") if isinstance(img, dict) else None
+        try:
+            if not isinstance(url, str):
+                raise ValueError
+            header, _, encoded = url.partition(",")
+            if header not in signatures:
+                raise ValueError
+            decoded = base64.b64decode(encoded, validate=True)
+            if not decoded.startswith(signatures[header]):
+                raise ValueError
+            if header == "data:image/webp;base64" and decoded[8:12] != b"WEBP":
+                raise ValueError
+            del decoded
+        except (ValueError, binascii.Error):
+            return JSONResponse({"error": f"第 {index} 张图片无效，请选择 JPEG、PNG、WebP 或 GIF 图片。"}, status_code=400)
+        images.append({"url": url, "file_type": "image"})
+    supplied_meta = body.get("meta", {})
+    if not isinstance(supplied_meta, dict):
+        return JSONResponse({"error": "班级与作业信息格式无效。"}, status_code=400)
+    meta = {}
+    defaults = {"class_name": DEFAULT_CLASS_NAME, "subject": DEFAULT_SUBJECT,
+                "grade": DEFAULT_GRADE, "homework_topic": DEFAULT_HOMEWORK_TOPIC}
+    for key, default in defaults.items():
+        value = supplied_meta.get(key)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            value = body.get(key, default)
+        if not isinstance(value, str) or len(value.strip()) > 240:
+            return JSONResponse({"error": "班级与作业信息须为不超过 240 字的文字。"}, status_code=400)
+        meta[key] = value.strip() or default
     try:
-        data, err = await _analyze_images("teacher", images, meta, str(meta.get("homework_topic") or ""))
-    except Exception as exc:  # noqa: BLE001
-        return JSONResponse({"error": f"分析失败：{exc}"}, status_code=502)
+        data, err = await _analyze_images("teacher", images, meta, meta["homework_topic"])
+    except Exception:
+        return JSONResponse({"error": "分析服务暂时不可用，请稍后重试。"}, status_code=502)
     if err:
         return JSONResponse({"error": err}, status_code=502)
-    report = (data or {}).get("final_report") or data or {}
-    # Persist the same effective context sent to the provider so the case
-    # header and the generated report do not disagree when fields are omitted.
-    effective_context = {
-        "class_name": str(meta.get("class_name") or DEFAULT_CLASS_NAME),
-        "subject": str(meta.get("subject") or DEFAULT_SUBJECT),
-        "grade": str(meta.get("grade") or DEFAULT_GRADE),
-        "homework_topic": str(meta.get("homework_topic") or DEFAULT_HOMEWORK_TOPIC),
-    }
-    case = await case_store.create_case(report, effective_context)
+    try:
+        report = normalize_teacher_report(
+            (data or {}).get("final_report") or data, AnalysisContext(**meta), len(images)
+        )
+    except ProviderError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=502)
+    case = await case_store.create_case(report, meta)
     return JSONResponse(case, status_code=201)
 
 
@@ -205,6 +244,8 @@ def _extract_text_from_messages(body: Any) -> str:
 
 
 def _pct(value: Any) -> str:
+    if value is None:
+        return "—"
     try:
         return f"{round(float(value) * 100)}%"
     except (TypeError, ValueError):
@@ -502,7 +543,8 @@ def _format_teacher_report(data: dict[str, Any], image_count: int = 0) -> str:
         if "accuracy_rate" in overview:
             lines.append(f"- 正确率：{_pct(overview.get('accuracy_rate'))}")
         if "average_score" in overview:
-            lines.append(f"- 平均分：{overview.get('average_score')}")
+            average_score = overview.get("average_score")
+            lines.append(f"- 平均分：{average_score if average_score is not None else '—'}")
         hfe = overview.get("high_frequency_errors") or []
         if hfe:
             lines.append("- 高频错误：")

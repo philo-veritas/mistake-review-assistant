@@ -2,9 +2,8 @@
 
 The implementation intentionally uses ``httpx`` directly.  This keeps the
 runtime small and leaves the rest of the application independent of the
-OpenAI SDK.  The model is asked for JSON and the response is validated enough
-to provide a predictable ``report``/``final_report`` envelope; domain-level
-validation can be added by the caller later.
+OpenAI SDK. Student responses retain their ``report`` envelope. Teacher reports
+are validated against the workbench contract before they reach storage.
 """
 
 from __future__ import annotations
@@ -25,6 +24,7 @@ from .protocol import (
     StudentAnalysis,
     TeacherAnalysis,
 )
+from .teacher_report import normalize_teacher_report, teacher_report_schema
 
 
 class OpenAIAnalysisProvider:
@@ -83,7 +83,8 @@ class OpenAIAnalysisProvider:
             if isinstance(payload.get("final_report"), dict)
             else payload
         )
-        return TeacherAnalysis(final_report=dict(report), raw=payload)
+        normalized = normalize_teacher_report(report, ctx, len(images))
+        return TeacherAnalysis(final_report=normalized, raw=payload)
 
     async def _request_json(self, messages: list[dict[str, Any]], *, purpose: str) -> dict[str, Any]:
         if not self.api_key:
@@ -154,12 +155,21 @@ class OpenAIAnalysisProvider:
         return [{"role": "user", "content": [{"type": "text", "text": instruction}, *self._image_parts(images)]}]
 
     def _teacher_messages(self, images: Sequence[Mapping[str, str]], ctx: AnalysisContext) -> list[dict[str, Any]]:
+        schema = json.dumps(teacher_report_schema(), ensure_ascii=False, separators=(",", ":"))
         instruction = (
             "你是一名教师备课助手。请分析这批作业图片，返回严格 JSON 对象，不要 Markdown。"
+            f"共 {len(images)} 张图片，一张图片代表一份学生作业。"
+            '若任一图片无法可靠识别作业内容，返回 {"error":"unreadable_homework"}，不要伪造分析或统计。'
+            "A 层代表学有余力（拓展挑战），B 层代表中等水平（巩固提升），C 层代表基础薄弱（夯实基础）。"
+            "百分率字段使用 0 到 1 之间的小数；证据不足时 accuracy_rate/error_rate 必须为 null，"
+            "无法确定平均分或分层人数时 average_score/student_count 也必须为 null。"
+            "薄弱知识点与错因必须来自可辨认的作业证据；没有发现错误时对应数组为空。"
             "对象应包含 final_report 字段，包含 overall_data_overview、weak_knowledge_points_ranking、"
             "student_tier_list、layered_homework、teaching_suggestions。layered_homework 提供 A、B、C 三层，"
-            "每层 questions 为题目对象数组；每题包含 question_type、question_content、options、answer、"
-            "analysis、knowledge_point、difficulty。"
+            "每层 questions 必须有 1 到 3 道题；每题包含 question_type、question_content、options、answer、"
+            "analysis、knowledge_point、difficulty，difficulty 为 1 到 5；选择题必须正好提供四个选项。"
+            "非选择题 options 必须为空数组，所有题干、选项、答案、解析和知识点均不得为空。"
             f"班级：{ctx.class_name}；学科：{ctx.subject}；年级：{ctx.grade}；作业主题：{ctx.homework_topic}。"
+            f"final_report 字段内部须遵循以下 JSON Schema：{schema}"
         )
         return [{"role": "user", "content": [{"type": "text", "text": instruction}, *self._image_parts(images)]}]
