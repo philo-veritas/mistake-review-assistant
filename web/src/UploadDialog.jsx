@@ -302,6 +302,31 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
     });
   }
 
+  async function retryFailed() {
+    await run(async () => {
+      let current = job;
+      let remaining = retryableFailures;
+      const missing = failedRows.length - remaining.length;
+      if (missing) setError(`本次重试 ${remaining.length} 份，另有 ${missing} 份失败作业需要重新选择原图。`);
+      if (!current.template) {
+        const first = remaining[0];
+        if (!first) return;
+        current = await sendBatch(current, [first], files);
+        if (current.status === "analyzing") return;
+        if (!current.template) {
+          setError(current.items.find((item) => item.id === first.id)?.reason || "题目模板尚未建立，请核查第一份作业。");
+          return;
+        }
+        remaining = remaining.slice(1);
+      }
+      for (let index = 0; index < remaining.length; index += 4) {
+        current = await sendBatch(current, remaining.slice(index, index + 4), files);
+        if (current.status === "analyzing") return;
+      }
+      if (current.items.every((item) => item.status === "valid")) await finalize(current);
+    });
+  }
+
   async function exclude(row) {
     await run(() => mutate(`/api/analysis-jobs/${job.id}/items/${row.id}`, "PATCH", { action: "exclude" }));
   }
@@ -312,6 +337,9 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
   const canFinalize = counts?.valid > 0 && !counts.pending && !counts.processing && !completed;
   const missingFiles = job?.items.filter((item) => ["pending", "failed", "needs_review"].includes(item.status) && !files.some((file) => file.id === item.id)).length || 0;
   const templateItemId = job?.items.find((item) => item.status !== "excluded")?.id;
+  const failedRows = job?.items.filter((item) => item.status === "failed") || [];
+  const retryableFailures = failedRows.filter((item) => files.some((file) => file.id === item.id)
+    && (job.template || item.id === templateItemId));
 
   return (
     <dialog className="upload-dialog" ref={dialog}
@@ -411,6 +439,7 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
         <p className="upload-progress" aria-live="polite">{restoring ? "正在恢复分析记录…" : progress || (remoteBusy ? "正在等待分析结果…" : "")}</p>
         <div className="modal-actions batch-actions">
           {job ? <button type="button" className="text-button" disabled={disabled} onClick={newAnalysis}><Plus size={15} />另建分析</button> : <button type="button" className="secondary" disabled={disabled} onClick={onClose}>取消</button>}
+          {!completed && failedRows.length > 0 && <button type="button" className="secondary" disabled={disabled || !retryableFailures.length} title={retryableFailures.length ? `重试已选择原图的 ${retryableFailures.length} 份失败作业` : "请先重新选择失败作业的原图"} onClick={retryFailed}><RefreshCw size={15} />重试失败项（{failedRows.length}）</button>}
           {canFinalize ? <button type="button" className="primary" disabled={disabled} onClick={() => run(() => finalize(job))}>{busy ? <LoaderCircle className="spin" size={15} /> : <Check size={15} />}汇总 {counts.valid} 份有效作业</button> : <button type="submit" className="primary" disabled={disabled || (!job && !files.length)}>{disabled ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />}{disabled ? "正在分析" : completed ? "查看分析报告" : job ? "继续分析" : "开始分析"}</button>}
         </div>
       </form>
