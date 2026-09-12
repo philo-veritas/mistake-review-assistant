@@ -190,24 +190,54 @@ export default function UploadDialog({ onClose, onComplete }) {
                 key={key}
               >
                 {label}
-                <input
-                  required={key !== "homework_topic"}
-                  maxLength={240}
-                  value={meta[key]}
-                  onChange={(event) =>
-                    setMeta((current) => ({
-                      ...current,
-                      [key]: event.target.value,
-                    }))
-                  }
-                  placeholder={
-                    key === "class_name"
-                      ? "六年级二班"
-                      : key === "homework_topic"
-                        ? "自动识别"
-                        : ""
-                  }
-                />
+                {key === "grade" ? (
+                  <select
+                    required
+                    value={meta.grade}
+                    onChange={(event) =>
+                      setMeta((current) => ({
+                        ...current,
+                        grade: event.target.value,
+                      }))
+                    }
+                  >
+                    {[
+                      [
+                        "小学",
+                        ["一年级", "二年级", "三年级", "四年级", "五年级", "六年级"],
+                      ],
+                      ["初中", ["初一", "初二", "初三"]],
+                      ["高中", ["高一", "高二", "高三"]],
+                    ].map(([stage, grades]) => (
+                      <optgroup key={stage} label={stage}>
+                        {grades.map((grade) => (
+                          <option key={grade} value={grade}>
+                            {grade}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    required={key !== "homework_topic"}
+                    maxLength={240}
+                    value={meta[key]}
+                    onChange={(event) =>
+                      setMeta((current) => ({
+                        ...current,
+                        [key]: event.target.value,
+                      }))
+                    }
+                    placeholder={
+                      key === "class_name"
+                        ? "六年级二班"
+                        : key === "homework_topic"
+                          ? "自动识别"
+                          : ""
+                    }
+                  />
+                )}
               </label>
             ))}
             <label className="field">
