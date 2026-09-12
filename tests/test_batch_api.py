@@ -128,6 +128,8 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_upstream_failures_have_distinct_actionable_reasons(self) -> None:
         for exception, text in (
+            (ProviderError("private", code="network_error"), "连接模型服务时中断"),
+            (ProviderError("private", code="upstream_http", status_code=503), "HTTP 503"),
             (ProviderError("private", code="http_error", status_code=401), "鉴权失败"),
             (ProviderError("private", code="http_error", status_code=429), "限流或额度受限"),
             (ProviderResponseError("private", code="truncated_response"), "输出被截断"),

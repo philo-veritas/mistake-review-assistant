@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import json
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -45,6 +45,7 @@ class ProviderDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(patch.stopall)
         patch("providers.openai_provider.log_event", side_effect=record).start()
         patch("providers.batch_report.log_event", side_effect=record).start()
+        patch("asyncio.sleep", new_callable=AsyncMock).start()
 
     def assert_private(self, *extra: object) -> None:
         output = json.dumps([self.events, *map(str, extra)])

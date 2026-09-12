@@ -2,7 +2,7 @@
 
 面向教师智能体比赛的轻量工作台：上传作业图片，查看学情分析，逐题审核 A/B/C 分层练习，按需生成情境插图，再导出学生版或教师版 HTML 作业。
 
-前端使用 React + Vite，后端使用 Python 3.12 + FastAPI，案例与审核结果保存在本地 SQLite。模型通过后端调用 OpenAI 兼容 API。生产部署只需一个 Python 服务，前端构建后由 FastAPI 提供静态文件。
+前端使用 React + Vite，后端使用 Python 3.12 + FastAPI，案例与审核结果保存在本地 SQLite。作业分析支持直连 DeepSeek 官网，可选情境插图通过 TuZi 生成；两者均由后端调用 OpenAI 兼容 API。生产部署只需一个 Python 服务，前端构建后由 FastAPI 提供静态文件。
 
 ## 启动
 
@@ -23,12 +23,21 @@ DEPLOY_RUN_PORT=8767 bash ./start.sh
 
 | 变量 | 用途 |
 | --- | --- |
-| `TUZI_API_KEY` | 模型服务凭证，仅后端读取 |
+| `AI_PROVIDER` | 推荐 `deepseek` 直连官网；`openai` 保留 TuZi 分析，无配置时沿用 `openai` |
+| `DEEPSEEK_API_KEY` | DeepSeek 官网分析凭证，仅后端读取 |
+| `TUZI_API_KEY` | TuZi 插图凭证；`AI_PROVIDER=openai` 时也用于分析 |
 | `TUZI_API_BASE` | OpenAI 兼容 API 根地址 |
-| `OPENAI_ANALYSIS_MODEL` | 图片分析模型，默认 `deepseek-v4.1-flash` |
+| `OPENAI_ANALYSIS_MODEL` | 仅 TuZi 分析使用，默认 `deepseek-v4.1-flash` |
 | `OPENAI_IMAGE_MODEL` | 可选插图模型，默认 `gpt-image-2.5` |
+| `OPENAI_TIMEOUT_SECONDS` | 每次分析/插图请求超时，默认 120 秒 |
 | `DEMO_FALLBACK_ENABLED` | 仅旧兼容分析接口使用；批量分析失败保留实际结果，支持重试 |
 | `SQLITE_DB_PATH` | SQLite 路径，默认 `data/app.db` |
+
+`AI_PROVIDER=deepseek` 使用官网 `https://api.deepseek.com/chat/completions` 与
+`deepseek-flash`（DeepSeek-V4.1-Flash，支持图片及 JSON 输出），不会沿用 TuZi 的模型别名
+或 `OPENAI_CHAT_URL`。插图始终使用独立的 TuZi 凭证和图片端点。缺少所选服务的凭证时明确
+报错，不会把另一服务的 Key 发过去。官网说明：[模型](https://api-docs.deepseek.com/quick_start/pricing/)、
+[图片输入](https://api-docs.deepseek.com/guides/vision)。修改 `.env` 后重启后端。
 
 演示入口首次创建案例，之后直接打开已有的演示案例，并保留修改、插图及审核状态，不调用模型。若存在多条历史演示案例，则复用最近创建的一条。演示数据与真实模型分析结果会显示不同来源标识。
 
@@ -96,6 +105,7 @@ rg 'provider.request_failed|provider.validation_failed|batch.failed|batch.report
 代码位置，不记录可能夹带用户内容的异常消息。
 
 - `timeout`：模型请求超时。
+- `network_error`：模型连接失败或响应传输中断。
 - `upstream_http`：查看 `status_code`，如 401/403 鉴权失败、429 限流或额度受限、5xx 上游异常。
 - `truncated_response`：模型因输出长度限制而截断。
 - `invalid_response`：模型响应结构无效，查看 `category`、`results_type` 或校验 `issues`。
@@ -103,6 +113,11 @@ rg 'provider.request_failed|provider.validation_failed|batch.failed|batch.report
 批量接口会保存失败状态并返回 HTTP 200，所以仅查看 Uvicorn 的 HTTP 访问记录无法判断
 批改是否成功，应查看 `batch.finished` 的逐份状态和对应失败日志。更新后需重启后端，旧任务
 需要重新选择原图并重试才会产生新的诊断记录。
+
+分析请求遇到连接中断、超时或 HTTP 500/502/503/504 时，等待 1.5 秒自动重试一次，最多
+共 2 次；日志 `provider.request_retry` 记录重试原因，各次共享 `call_id` 并带 `attempt`。
+只重试当前模型调用，已经生成的模板和成功批改结果保留。鉴权、限流/额度及结构校验错误
+不自动重试。重试可能增加一次模型计费和等待时间，持续故障仍需处理服务或网络问题。
 
 ## 验证
 

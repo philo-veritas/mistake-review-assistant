@@ -12,6 +12,11 @@ from providers.protocol import ProviderError, ProviderResponseError
 
 
 class ImageGenerationTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        credentials = patch.dict(os.environ, {"TUZI_API_KEY": "test-image-key"})
+        credentials.start()
+        self.addCleanup(credentials.stop)
+
     async def test_generation_accepts_b64_json_and_uses_image_model(self) -> None:
         requests: list[httpx.Request] = []
 

@@ -95,7 +95,7 @@ async def _analyze_images(
         class_name=meta.get("class_name") or DEFAULT_CLASS_NAME,
         homework_topic=meta.get("homework_topic") or user_note or "",
     )
-    if AI_PROVIDER == "openai":
+    if AI_PROVIDER in {"openai", "deepseek"}:
         try:
             provider = _openai_provider()
             if role == "teacher":

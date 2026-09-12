@@ -8,6 +8,7 @@ are validated against the workbench contract before they reach storage.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -43,27 +44,36 @@ class OpenAIAnalysisProvider:
         api_key: str | None = None,
         model: str | None = None,
         endpoint: str | None = None,
+        image_api_key: str | None = None,
         image_model: str | None = None,
         image_endpoint: str | None = None,
         timeout: float | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         load_dotenv(Path(__file__).resolve().parent.parent / ".env")
-        self.api_key = api_key if api_key is not None else (
-            os.getenv("TUZI_API_KEY") or os.getenv("OPENAI_API_KEY", "")
+        image_base = os.getenv("TUZI_API_BASE", "https://api.tu-zi.com/v1").rstrip("/")
+        self.provider_name = os.getenv("AI_PROVIDER", "openai").strip().lower()
+        tuzi_key = os.getenv("TUZI_API_KEY") or os.getenv("OPENAI_API_KEY", "")
+        self.image_api_key = image_api_key if image_api_key is not None else (
+            api_key if api_key is not None and self.provider_name != "deepseek" else tuzi_key
         )
-        self.model = model or os.getenv("OPENAI_ANALYSIS_MODEL", "deepseek-v4.1-flash")
+        if self.provider_name == "deepseek":
+            self.api_key = api_key if api_key is not None else os.getenv("DEEPSEEK_API_KEY", "")
+            self.model = model or "deepseek-flash"
+            self.endpoint = endpoint or "https://api.deepseek.com/chat/completions"
+        else:
+            self.api_key = api_key if api_key is not None else tuzi_key
+            self.model = model or os.getenv("OPENAI_ANALYSIS_MODEL", "deepseek-v4.1-flash")
+            self.endpoint = endpoint or os.getenv(
+                "OPENAI_CHAT_URL",
+                f"{image_base}/chat/completions",
+            )
         # Image generation uses a separate model and endpoint.  Keeping these
         # settings independent allows the inexpensive vision model to remain
         # the default for analysis while enabling optional illustrations.
         self.image_model = image_model or os.getenv("OPENAI_IMAGE_MODEL", "gpt-image-2.5")
-        image_base = os.getenv("TUZI_API_BASE", "https://api.tu-zi.com/v1").rstrip("/")
         self.image_endpoint = image_endpoint or os.getenv(
             "OPENAI_IMAGE_URL", f"{image_base}/images/generations"
-        )
-        self.endpoint = endpoint or os.getenv(
-            "OPENAI_CHAT_URL",
-            f"{image_base}/chat/completions",
         )
         self.timeout = timeout or float(os.getenv("OPENAI_TIMEOUT_SECONDS", "120"))
         # Optional transport keeps the provider easy to test with
@@ -229,7 +239,7 @@ class OpenAIAnalysisProvider:
             raise ProviderResponseError("图片尺寸无效")
         if not isinstance(quality, str) or not quality.strip():
             raise ProviderResponseError("图片质量参数无效")
-        if not self.api_key:
+        if not self.image_api_key:
             raise ProviderConfigurationError(
                 "TUZI_API_KEY is not configured; set it in the server environment "
                 "before generating an illustration."
@@ -241,7 +251,7 @@ class OpenAIAnalysisProvider:
             "quality": quality,
             "n": 1,
         }
-        headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
+        headers = {"Authorization": f"Bearer {self.image_api_key}", "Content-Type": "application/json"}
         try:
             async with httpx.AsyncClient(timeout=self.timeout, transport=self.transport) as client:
                 response = await client.post(self.image_endpoint, headers=headers, json=body)
@@ -265,9 +275,26 @@ class OpenAIAnalysisProvider:
         return item
 
     async def _request_json(self, messages: list[dict[str, Any]], *, purpose: str) -> dict[str, Any]:
+        call_id = uuid.uuid4().hex[:12]
+        for attempt in (1, 2):
+            try:
+                return await self._request_json_once(messages, purpose=purpose, call_id=call_id, attempt=attempt)
+            except ProviderError as exc:
+                transient = exc.code in {"timeout", "network_error"} or exc.status_code in {500, 502, 503, 504}
+                if attempt == 2 or not transient:
+                    raise
+                log_event(logging.WARNING, "provider.request_retry", call_id=call_id, purpose=purpose,
+                          provider=self.provider_name, attempt=attempt, next_attempt=2, delay_seconds=1.5,
+                          code=exc.code, status_code=exc.status_code)
+                await asyncio.sleep(1.5)
+
+    async def _request_json_once(
+        self, messages: list[dict[str, Any]], *, purpose: str, call_id: str, attempt: int
+    ) -> dict[str, Any]:
         started = time.monotonic()
         details: dict[str, Any] = {
-            "call_id": uuid.uuid4().hex[:12], "purpose": purpose, "model": self.model,
+            "call_id": call_id, "attempt": attempt, "provider": self.provider_name,
+            "purpose": purpose, "model": self.model,
             "image_count": sum(
                 part.get("type") == "image_url"
                 for message in messages if isinstance(message.get("content"), list)
@@ -282,7 +309,7 @@ class OpenAIAnalysisProvider:
         if not self.api_key:
             failure("configuration_error", "missing_api_key")
             raise ProviderConfigurationError(
-                "TUZI_API_KEY is not configured; set it in the server environment "
+                "Analysis API key is not configured; set DEEPSEEK_API_KEY or TUZI_API_KEY for the selected provider "
                 "before using the configured vision model.", code="configuration_error",
             )
         body = {
@@ -301,9 +328,12 @@ class OpenAIAnalysisProvider:
         except (httpx.TimeoutException, TimeoutError) as exc:
             failure("timeout", "transport", exception_type=type(exc).__name__)
             raise ProviderError(f"OpenAI {purpose} timed out", code="timeout") from None
-        except httpx.HTTPError as exc:
+        except (httpx.NetworkError, httpx.RemoteProtocolError) as exc:
             failure("network_error", "transport", exception_type=type(exc).__name__)
             raise ProviderError(f"OpenAI {purpose} request failed", code="network_error") from None
+        except httpx.HTTPError as exc:
+            failure("request_error", "transport", exception_type=type(exc).__name__)
+            raise ProviderError(f"OpenAI {purpose} request failed", code="request_error") from None
         details.update(status_code=response.status_code, response_bytes=len(response.content))
         upstream_id = response.headers.get("x-request-id") or response.headers.get("request-id")
         if upstream_id and re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", upstream_id):

@@ -129,3 +129,66 @@ All 77 Python tests pass, including diagnostics redaction, batch error messages,
 response-schema regression, strict per-image validation and cancellation safety.
 The owned local server was restarted; health check, X-Request-ID response header
 and actual logs/app.log output were verified. No frontend changes were needed.
+
+# Transient Upstream Failures (2026-09-12)
+
+## Observations
+
+After the schema fix, real requests logged HTTP 503 in 0.75-1.05 seconds and
+RemoteProtocolError after 67-79 seconds. One template completed successfully in
+98.8 seconds with nine questions. The errors occur during HTTP transport,
+before response validation. No retries currently exist in the OpenAI provider.
+The inherited environment routes HTTPS through a local proxy on port 6152.
+
+## Hypotheses
+
+1. ROOT HYPOTHESIS: transient upstream/gateway failures immediately fail batches.
+   Supports: explicit 503 responses and remote protocol disconnects, with a
+   successful template between them. Conflicts: response body is intentionally
+   not retained, so the exact responsible gateway is unknown. Test: inject the
+   observed transport errors followed by success and count outgoing requests.
+2. The local proxy causes or contributes to connection failures.
+   Supports: httpx honors the inherited HTTPS proxy. Conflicts: the same path
+   completed the long template request. Test: compare safe public endpoint
+   connectivity with and without the proxy; do not disable it without evidence.
+3. The configured 120-second application timeout is too short.
+   Supports: real images take substantially longer than synthetic fixtures.
+   Conflicts: observed errors are RemoteProtocolError, not ReadTimeout, and
+   occur below 120 seconds. Test: compare exception types and logged durations.
+
+## Experiments
+
+Safe unauthenticated GETs to the provider both returned the expected 401, through
+the inherited proxy and without an explicit proxy. This does not isolate the
+source of the earlier disconnect, so network routing was not changed. Logged
+exception types and durations rule out the 120-second client timeout for the
+reported failures. A regression injecting 503 then success failed on the first
+response; the provider sent only one request, confirming absent recovery.
+
+## Root Cause And Fix
+
+The new logs establish transport/upstream failures, not invalid model JSON.
+Their exact gateway source is unknown. Retry only the failing analysis request
+once after 1.5 seconds for network interruption, timeout or HTTP 500/502/503/504.
+Keep call IDs and attempt numbers in diagnostics. Cancellation still propagates;
+credentials, rate-limit and malformed-response errors do not auto-retry.
+
+The user requested official DeepSeek access and supplied a local API key. Current
+official model and vision documentation confirm deepseek-flash maps to
+DeepSeek-V4.1-Flash and accepts the existing image_url/JSON format. Add
+AI_PROVIDER=deepseek for the official endpoint and DEEPSEEK_API_KEY; keep TuZi
+image generation and credentials separate. Existing TuZi model/endpoint settings
+must not override the official route or receive the official credential.
+
+## Verification
+
+All 85 Python tests pass, including transient recovery, a two-attempt bound,
+no retries for permanent failures, cancellation during backoff, distinct user
+messages and routing/credential isolation. Official live API grading of four
+synthetic submissions passed with all IDs and verdicts correct in 2.6 seconds.
+The official live template-to-report pipeline also passed: two template
+questions, one correct/one wrong answer, computed accuracy 0.5, and three valid
+questions in each A/B/C tier. No user case was created or overwritten by probes.
+Local .env now selects deepseek; both keys remain local and distinct. After
+confirming no task was processing, the owned server on port 8767 was restarted
+and its health check passed. The frontend did not change.

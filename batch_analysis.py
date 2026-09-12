@@ -46,6 +46,10 @@ def _failure_reason(exc: ProviderError, *, template_ready: bool) -> str:
         return "分析服务未配置，请检查服务端模型凭证。"
     if exc.code == "timeout":
         return "模型响应超时，请重试本批作业。"
+    if exc.code == "network_error":
+        return "连接模型服务时中断，请稍后重试本批作业。"
+    if exc.status_code in {500, 502, 503, 504}:
+        return f"模型服务暂时不可用（HTTP {exc.status_code}），请稍后重试。"
     if exc.status_code in {401, 403}:
         return "模型服务鉴权失败，请检查服务端 API 凭证或权限。"
     if exc.status_code == 429:
