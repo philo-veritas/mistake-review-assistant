@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, FileImage, ImagePlus, LoaderCircle, Plus, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import { mathMarkup } from "./math.js";
+import { compressedDataUrl } from "./imageCompression.js";
 
 const CURRENT_JOB_KEY = "homework-analysis-job-v1";
 const ITEM_LABELS = {
@@ -50,34 +51,6 @@ async function request(path, method = "GET", body) {
   });
   if (!response.ok) throw new Error(data.detail || data.error || "请求失败，请稍后重试。");
   return data;
-}
-
-async function compressedDataUrl(item, batch) {
-  const image = new Image();
-  await new Promise((resolve, reject) => {
-    image.onload = resolve;
-    image.onerror = () => reject(new Error(`${item.file.name} 无法读取，请转换图片格式。`));
-    image.src = item.preview;
-  });
-  const scale = Math.min(1, (batch ? 1280 : 1600) / Math.max(image.naturalWidth, image.naturalHeight));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-  canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("浏览器无法处理图片。");
-  ctx.fillStyle = "#fff";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-  const url = canvas.toDataURL("image/jpeg", batch ? 0.72 : 0.82);
-  canvas.width = 0;
-  canvas.height = 0;
-  if (((url.length - url.indexOf(",") - 1) * 3) / 4 < item.file.size) return url;
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(new Error("图片读取失败。"));
-    reader.readAsDataURL(item.file);
-  });
 }
 
 export default function UploadDialog({ onClose, onComplete, initialJobId = null }) {

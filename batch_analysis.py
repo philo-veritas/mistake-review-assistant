@@ -20,6 +20,7 @@ from providers.batch_report import aggregate_results
 router = APIRouter(prefix="/api/analysis-jobs")
 MAX_FILES = 60
 MAX_BATCH_SIZE = 4
+MAX_IMAGE_BYTES = 1_000_000
 MAX_BODY_BYTES = 10 * 1024 * 1024
 MODEL_SLOTS = asyncio.Semaphore(2)
 _locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
@@ -100,6 +101,8 @@ def _image(value: Any) -> str:
             raise ValueError
     except (ValueError, binascii.Error):
         raise HTTPException(400, "图片无效，请选择 JPEG、PNG 或 WebP 图片。") from None
+    if len(decoded) > MAX_IMAGE_BYTES:
+        raise HTTPException(413, "单张上传图片不能超过 1 MB，请压缩后重试。")
     return value
 
 

@@ -409,6 +409,55 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
         self.provider.build_homework_template.assert_not_awaited()
         self.provider.grade_homework_batch.assert_not_awaited()
 
+    async def test_single_image_accepts_exactly_one_mb_of_decoded_bytes(self) -> None:
+        job = await self.create(1)
+        signature = b"\x89PNG\r\n\x1a\n"
+        payload = signature + b"a" * (batch_analysis.MAX_IMAGE_BYTES - len(signature))
+        image = "data:image/png;base64," + base64.b64encode(payload).decode()
+        self.assertGreater(len(image), batch_analysis.MAX_IMAGE_BYTES)
+
+        response = await self.submit(job, "1", image=image)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["counts"]["valid"], 1)
+        self.provider.build_homework_template.assert_awaited_once()
+        self.provider.grade_homework_batch.assert_awaited_once()
+
+    async def test_oversized_single_image_leaves_job_unchanged_without_model_calls(self) -> None:
+        job = await self.create(1)
+        signature = b"\x89PNG\r\n\x1a\n"
+        payload = signature + b"a" * (batch_analysis.MAX_IMAGE_BYTES + 1 - len(signature))
+        image = "data:image/png;base64," + base64.b64encode(payload).decode()
+
+        response = await self.submit(job, "1", image=image)
+
+        self.assertEqual(response.status_code, 413, response.text)
+        self.assertIn("1 MB", response.json()["detail"])
+        self.assertEqual(await self.fetch(job), job)
+        self.provider.build_homework_template.assert_not_awaited()
+        self.provider.grade_homework_batch.assert_not_awaited()
+
+    async def test_oversized_image_rejects_whole_batch_before_mutating_any_item(self) -> None:
+        job = await self.create(3)
+        await self.submit(job, "1")
+        before = await self.fetch(job)
+        self.provider.reset_mock()
+        signature = b"\xff\xd8\xff"
+        payload = signature + b"a" * (batch_analysis.MAX_IMAGE_BYTES + 1 - len(signature))
+        image = "data:image/jpeg;base64," + base64.b64encode(payload).decode()
+
+        response = await self.client.post(f"/api/analysis-jobs/{job['id']}/batch", json={
+            "items": [
+                {"id": "2", "url": self.image, "name": "replacement.png"},
+                {"id": "3", "url": image},
+            ],
+        })
+
+        self.assertEqual(response.status_code, 413, response.text)
+        self.assertEqual(await self.fetch(job), before)
+        self.provider.build_homework_template.assert_not_awaited()
+        self.provider.grade_homework_batch.assert_not_awaited()
+
 
 if __name__ == "__main__":
     unittest.main()
