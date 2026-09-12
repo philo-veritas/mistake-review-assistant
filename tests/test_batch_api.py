@@ -1,0 +1,414 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import copy
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+import batch_analysis
+import batch_store
+import case_store
+import main
+from providers.protocol import ProviderResponseError
+
+
+TEMPLATE = {
+    "homework_topic": "整数加减法",
+    "questions": [
+        {"id": "q1", "stem": "1 + 2 = ?", "options": [], "knowledge_point": "整数加法",
+         "reference_answer": "3", "answer_explanation": "1 加 2 得 3。"},
+        {"id": "q2", "stem": "3 - 1 = ?", "options": [], "knowledge_point": "整数减法",
+         "reference_answer": "2", "answer_explanation": "3 减 1 得 2。"},
+    ],
+}
+
+
+def result(item_id: str, *verdicts: str, status: str = "valid", reason: str = "") -> dict:
+    return {
+        "id": item_id, "status": status, "reason": reason,
+        "questions": [
+            {"question_id": f"q{i}", "status": verdict, "student_answer": "3",
+             "error_reason": "运算符号看错" if verdict == "wrong" else ""}
+            for i, verdict in enumerate(verdicts or ("correct", "correct"), 1)
+        ] if status == "valid" else [],
+    }
+
+
+class BatchApiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.database = Path(directory.name) / "test.db"
+        database_patch = patch.object(case_store, "DB_PATH", self.database)
+        database_patch.start()
+        self.addCleanup(database_patch.stop)
+        slots_patch = patch.object(batch_analysis, "MODEL_SLOTS", asyncio.Semaphore(2))
+        slots_patch.start()
+        self.addCleanup(slots_patch.stop)
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test")
+        self.addAsyncCleanup(self.client.aclose)
+        self.image = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\noriginal-upload").decode()
+        self.replacement = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nreplacement-upload").decode()
+        self.outcomes: dict[str, dict] = {}
+        self.provider = AsyncMock()
+        self.provider.build_homework_template.return_value = copy.deepcopy(TEMPLATE)
+        self.provider.grade_homework_batch.side_effect = self.grade
+        self.provider.generate_batch_report.side_effect = self.report
+        provider_patch = patch.object(batch_analysis, "_provider", return_value=self.provider)
+        provider_patch.start()
+        self.addCleanup(provider_patch.stop)
+
+    async def grade(self, images: list[dict], template: dict, context) -> list[dict]:
+        return [copy.deepcopy(self.outcomes.get(image["id"], result(image["id"]))) for image in images]
+
+    async def report(self, template: dict, aggregate: dict, context) -> dict:
+        report = case_store._demo_report()
+        report.update(copy.deepcopy(aggregate))
+        report["class_info"] = {
+            "class_name": context.class_name, "subject": context.subject,
+            "grade": context.grade, "homework_topic": context.homework_topic,
+        }
+        report["report_title"] = f"{context.class_name} · {context.homework_topic}学情分析"
+        return report
+
+    async def create(self, count: int = 3, topic: str = "") -> dict:
+        response = await self.client.post("/api/analysis-jobs", json={
+            "meta": {"class_name": "六年级测试班", "homework_topic": topic},
+            "files": [{"name": f"作业-{i}.png"} for i in range(1, count + 1)],
+        })
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()
+
+    async def submit(self, job: dict, *ids: str, image: str | None = None) -> httpx.Response:
+        return await self.client.post(f"/api/analysis-jobs/{job['id']}/batch", json={
+            "items": [{"id": item_id, "url": image or self.image} for item_id in ids],
+        })
+
+    async def fetch(self, job: dict) -> dict:
+        response = await self.client.get(f"/api/analysis-jobs/{job['id']}")
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    async def finalize(self, job: dict) -> httpx.Response:
+        return await self.client.post(f"/api/analysis-jobs/{job['id']}/finalize")
+
+    async def exclude(self, job: dict, item_id: str) -> httpx.Response:
+        return await self.client.patch(f"/api/analysis-jobs/{job['id']}/items/{item_id}", json={"action": "exclude"})
+
+    def stored_job_count(self) -> int:
+        with sqlite3.connect(self.database) as connection:
+            return connection.execute("SELECT COUNT(*) FROM analysis_batches").fetchone()[0]
+
+    async def test_large_manifests_are_metadata_only_and_enforce_caps(self) -> None:
+        for count in (40, 60):
+            job = await self.create(count)
+            self.assertEqual(job["counts"]["pending"], count)
+            self.assertEqual(job["counts"]["total"], count)
+            self.assertEqual(len({item["id"] for item in job["items"]}), count)
+        for count in (0, 61):
+            response = await self.client.post("/api/analysis-jobs", json={
+                "meta": {"class_name": "测试班"}, "files": [{"name": "作业.png"}] * count,
+            })
+            self.assertEqual(response.status_code, 400)
+        self.provider.build_homework_template.assert_not_awaited()
+        self.assertEqual(self.stored_job_count(), 2)
+
+    async def test_first_image_establishes_template_and_is_counted_exactly_once(self) -> None:
+        job = await self.create(2)
+        rejected = await self.submit(job, "1", "2")
+        self.assertEqual(rejected.status_code, 400)
+        self.assertEqual((await self.fetch(job))["counts"]["pending"], 2)
+        first = await self.submit(job, "1")
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.json()["counts"]["valid"], 1)
+        self.assertEqual(first.json()["meta"]["homework_topic"], TEMPLATE["homework_topic"])
+        self.assertEqual((await self.submit(job, "1")).status_code, 200)
+        self.provider.build_homework_template.assert_awaited_once()
+        self.provider.grade_homework_batch.assert_awaited_once()
+        await self.submit(job, "2")
+        completed = (await self.finalize(job)).json()
+        case = await case_store.get_case(completed["case_id"])
+        self.assertEqual(case["report"]["overall_data_overview"]["total_students"], 2)
+        self.assertEqual(case["report"]["batch_summary"]["correct_count"], 4)
+        self.assertEqual(case["homework_topic"], TEMPLATE["homework_topic"])
+
+    async def test_template_failure_can_replace_first_image_without_demo_case(self) -> None:
+        job = await self.create(1)
+        self.provider.build_homework_template.side_effect = ProviderResponseError("unreadable")
+        failed = (await self.submit(job, "1")).json()
+        self.assertEqual(failed["status"], "waiting_template")
+        self.assertEqual(failed["items"][0]["status"], "needs_review")
+        self.assertIsNone(failed["template"])
+        self.assertEqual((await self.finalize(job)).status_code, 409)
+        self.assertEqual(await case_store.list_cases(), [])
+        self.provider.grade_homework_batch.assert_not_awaited()
+        self.provider.build_homework_template.side_effect = None
+        replaced = (await self.submit(job, "1", image=self.replacement)).json()
+        self.assertEqual(replaced["counts"]["valid"], 1)
+        self.assertEqual(self.provider.build_homework_template.await_args.args[0]["url"], self.replacement)
+
+    async def test_excluding_bad_first_image_uses_next_image_as_template(self) -> None:
+        job = await self.create(2, topic="教师指定主题")
+        self.provider.build_homework_template.side_effect = ProviderResponseError("incomplete")
+        await self.submit(job, "1")
+        self.assertEqual((await self.exclude(job, "1")).status_code, 200)
+        self.provider.build_homework_template.side_effect = None
+        processed = (await self.submit(job, "2")).json()
+        self.assertEqual(processed["counts"]["excluded"], 1)
+        self.assertEqual(processed["counts"]["valid"], 1)
+        self.assertEqual(self.provider.build_homework_template.await_args.args[0]["id"], "2")
+        completed = (await self.finalize(job)).json()
+        case = await case_store.get_case(completed["case_id"])
+        self.assertEqual(case["homework_topic"], "教师指定主题")
+        self.assertEqual(case["report"]["overall_data_overview"]["total_students"], 1)
+
+    async def test_mixed_results_keep_successes_and_retry_only_failed_submission(self) -> None:
+        job = await self.create(4)
+        self.outcomes = {
+            "1": result("1", "correct", "unreadable"),
+            "2": result("2", "wrong", "unanswered"),
+            "3": result("3", status="needs_review", reason="题目内容与模板不一致"),
+            "4": result("4", status="failed", reason="识别未完成"),
+        }
+        await self.submit(job, "1")
+        mixed = (await self.submit(job, "2", "3", "4")).json()
+        self.assertEqual(mixed["counts"]["valid"], 2)
+        self.assertEqual(mixed["counts"]["needs_review"], 1)
+        self.assertEqual(mixed["counts"]["failed"], 1)
+        accepted = copy.deepcopy(mixed["items"][:2])
+        self.assertEqual((await self.submit(job, "2", "4")).status_code, 409)
+        self.outcomes["4"] = result("4", "correct", "wrong")
+        retried = (await self.submit(job, "4")).json()
+        self.assertEqual(retried["items"][:2], accepted)
+        self.assertEqual([image["id"] for image in self.provider.grade_homework_batch.await_args.args[0]], ["4"])
+        self.provider.build_homework_template.assert_awaited_once()
+        completed = (await self.finalize(job)).json()
+        case = await case_store.get_case(completed["case_id"])
+        overview = case["report"]["overall_data_overview"]
+        self.assertEqual(overview["total_students"], 3)
+        self.assertEqual(overview["accuracy_rate"], 2 / 5)
+        summary = case["report"]["batch_summary"]
+        self.assertEqual(summary["submitted_count"], 4)
+        self.assertEqual(summary["needs_review_count"], 1)
+        self.assertEqual(summary["unreadable_count"], 1)
+        self.assertEqual(summary["unanswered_count"], 1)
+        self.assertTrue(all(tier["student_count"] is None for tier in case["report"]["student_tier_list"].values()))
+        self.provider.generate_batch_report.assert_awaited_once()
+
+    async def test_batch_service_failure_preserves_previous_facts(self) -> None:
+        job = await self.create(3)
+        await self.submit(job, "1")
+        first = (await self.fetch(job))["items"][0]
+        self.provider.grade_homework_batch.side_effect = RuntimeError("provider unavailable")
+        failed = (await self.submit(job, "2", "3")).json()
+        self.assertEqual(failed["counts"]["failed"], 2)
+        self.assertEqual(failed["items"][0], first)
+        self.assertEqual(await case_store.list_cases(), [])
+        self.provider.grade_homework_batch.side_effect = self.grade
+        recovered = (await self.submit(job, "2")).json()
+        self.assertEqual(recovered["counts"]["valid"], 2)
+        self.assertEqual(recovered["counts"]["failed"], 1)
+
+    async def test_finalize_rejects_pending_or_no_valid_submissions(self) -> None:
+        job = await self.create(2)
+        self.assertEqual((await self.finalize(job)).status_code, 409)
+        await self.submit(job, "1")
+        self.assertEqual((await self.finalize(job)).status_code, 409)
+        self.provider.generate_batch_report.assert_not_awaited()
+        self.assertEqual(await case_store.list_cases(), [])
+        await self.exclude(job, "2")
+        self.assertEqual((await self.finalize(job)).json()["status"], "completed")
+        empty = await self.create(1)
+        self.outcomes["1"] = result("1", status="needs_review", reason="图片不是作业")
+        await self.submit(empty, "1")
+        self.assertIsNotNone((await self.fetch(empty))["template"])
+        self.assertEqual((await self.finalize(empty)).status_code, 409)
+        self.assertEqual(len(await case_store.list_cases()), 1)
+
+    async def test_finalize_failure_retains_facts_and_retries_create_one_case(self) -> None:
+        job = await self.create(1)
+        await self.submit(job, "1")
+        facts = (await self.fetch(job))["items"]
+        self.provider.generate_batch_report.side_effect = ProviderResponseError("invalid report")
+        failed = (await self.finalize(job)).json()
+        self.assertEqual(failed["status"], "ready")
+        self.assertTrue(failed["error"])
+        self.assertEqual(failed["items"], facts)
+        self.assertEqual(await case_store.list_cases(), [])
+        self.provider.generate_batch_report.side_effect = self.report
+        completed = (await self.finalize(job)).json()
+        repeated = (await self.finalize(job)).json()
+        self.assertEqual(repeated["case_id"], completed["case_id"])
+        self.assertEqual(len(await case_store.list_cases()), 1)
+        self.assertEqual(self.provider.generate_batch_report.await_count, 2)
+        self.provider.grade_homework_batch.assert_awaited_once()
+        self.assertEqual((await self.submit(job, "1")).status_code, 409)
+        self.assertEqual((await self.exclude(job, "1")).status_code, 409)
+
+    async def test_overlapping_requests_for_one_job_are_rejected(self) -> None:
+        job = await self.create(1)
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed_grade(images, template, context):
+            started.set()
+            await release.wait()
+            return await self.grade(images, template, context)
+
+        self.provider.grade_homework_batch.side_effect = delayed_grade
+        task = asyncio.create_task(self.submit(job, "1"))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            processing = await self.fetch(job)
+            self.assertEqual(processing["counts"]["processing"], 1)
+            self.assertEqual((await self.submit(job, "1")).status_code, 409)
+            self.assertEqual((await self.finalize(job)).status_code, 409)
+            self.assertEqual((await self.exclude(job, "1")).status_code, 409)
+        finally:
+            release.set()
+            response = await task
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["counts"]["valid"], 1)
+
+    async def test_cancellation_after_first_progress_write_recovers_items(self) -> None:
+        job = await self.create(1)
+        save = batch_store.save
+
+        async def cancel_once(current):
+            await save(current)
+            if current["status"] == "analyzing":
+                raise asyncio.CancelledError
+
+        with patch.object(batch_store, "save", side_effect=cancel_once):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.submit(job, "1")
+        recovered = await self.fetch(job)
+        self.assertEqual(recovered["items"][0]["status"], "failed")
+        self.assertEqual((await self.submit(job, "1")).json()["counts"]["valid"], 1)
+
+    async def test_cancellation_after_case_commit_preserves_completion(self) -> None:
+        job = await self.create(1)
+        await self.submit(job, "1")
+        complete = batch_store.complete
+
+        async def cancel_after_commit(current, report):
+            await complete(current, report)
+            raise asyncio.CancelledError
+
+        with patch.object(batch_store, "complete", side_effect=cancel_after_commit):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.finalize(job)
+        recovered = await self.fetch(job)
+        self.assertEqual(recovered["status"], "completed")
+        self.assertIsNotNone(await case_store.get_case(recovered["case_id"]))
+        self.assertEqual((await self.finalize(job)).json()["case_id"], recovered["case_id"])
+        self.provider.generate_batch_report.assert_awaited_once()
+
+    async def test_model_concurrency_is_limited_to_two_across_jobs(self) -> None:
+        jobs = [await self.create(2) for _ in range(3)]
+        for job in jobs:
+            await self.submit(job, "1")
+        two_started, release = asyncio.Event(), asyncio.Event()
+        active = maximum = calls = 0
+
+        async def delayed_grade(images, template, context):
+            nonlocal active, maximum, calls
+            active += 1
+            calls += 1
+            maximum = max(maximum, active)
+            if active == 2:
+                two_started.set()
+            try:
+                await release.wait()
+                return await self.grade(images, template, context)
+            finally:
+                active -= 1
+
+        self.provider.grade_homework_batch.side_effect = delayed_grade
+        tasks = [asyncio.create_task(self.submit(job, "2")) for job in jobs]
+        try:
+            await asyncio.wait_for(two_started.wait(), 2)
+            await asyncio.sleep(0.03)
+            self.assertEqual(calls, 2)
+        finally:
+            release.set()
+            responses = await asyncio.gather(*tasks)
+        self.assertEqual(maximum, 2)
+        self.assertEqual(calls, 3)
+        self.assertTrue(all(response.json()["counts"]["valid"] == 2 for response in responses))
+
+    async def test_restart_marks_processing_interrupted_and_preserves_completed_facts(self) -> None:
+        job = await self.create(2)
+        await self.submit(job, "1")
+        stored = await batch_store.get(job["id"])
+        accepted = copy.deepcopy(stored["items"][0])
+        stored["items"][1]["status"] = "processing"
+        stored["status"] = "analyzing"
+        await batch_store.save(stored)
+        await batch_store.recover_interrupted()
+        recovered = await self.fetch(job)
+        self.assertEqual(recovered["status"], "ready")
+        self.assertEqual(recovered["items"][0], accepted)
+        self.assertEqual(recovered["items"][1]["status"], "failed")
+        self.assertIn("重启", recovered["items"][1]["reason"])
+        stored = await batch_store.get(job["id"])
+        stored["status"] = "finalizing"
+        await batch_store.save(stored)
+        await batch_store.recover_interrupted()
+        self.assertEqual((await self.fetch(job))["status"], "ready")
+        self.assertEqual(await case_store.list_cases(), [])
+
+    async def test_uploaded_image_data_is_absent_from_persisted_jobs_and_reports(self) -> None:
+        job = await self.create(2)
+        await self.submit(job, "1")
+        await self.submit(job, "2")
+        completed = (await self.finalize(job)).json()
+        with sqlite3.connect(self.database) as connection:
+            job_json = connection.execute("SELECT job_json FROM analysis_batches WHERE id=?", (job["id"],)).fetchone()[0]
+            report_json = connection.execute("SELECT report_json FROM analysis_cases WHERE id=?", (completed["case_id"],)).fetchone()[0]
+        for persisted in (job_json, report_json, json.dumps(completed)):
+            self.assertNotIn(self.image, persisted)
+            self.assertNotIn("data:image", persisted)
+            self.assertNotIn('"url"', persisted)
+        self.assertEqual(json.loads(job_json)["items"][0]["name"], "作业-1.png")
+
+    async def test_invalid_batch_and_streamed_body_limits_do_not_mutate_job(self) -> None:
+        job = await self.create(6)
+        endpoint = f"/api/analysis-jobs/{job['id']}/batch"
+        invalid_batches = [
+            [],
+            [{"id": "missing", "url": self.image}],
+            [{"id": "1", "url": self.image}, {"id": "1", "url": self.image}],
+            [{"id": str(i), "url": self.image} for i in range(1, 6)],
+            [{"id": "1", "url": "data:image/png;base64,bm90LWFuLWltYWdl"}],
+            [{"id": "1", "url": self.image}, {"id": "2", "url": "https://example.com/image.png"}],
+        ]
+        for items in invalid_batches:
+            response = await self.client.post(endpoint, json={"items": items})
+            self.assertEqual(response.status_code, 400, response.text)
+            self.assertEqual(await self.fetch(job), job)
+        response = await self.client.patch(f"/api/analysis-jobs/{job['id']}/items/missing", json={"action": "exclude"})
+        self.assertEqual(response.status_code, 404)
+
+        async def oversized_body():
+            yield b'{"items":'
+            yield b" " * batch_analysis.MAX_BODY_BYTES
+
+        response = await self.client.post(endpoint, content=oversized_body(), headers={"Content-Type": "application/json"})
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(await self.fetch(job), job)
+        response = await self.client.post("/api/analysis-jobs", content=b" " * (64 * 1024 + 1))
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(self.stored_job_count(), 1)
+        self.provider.build_homework_template.assert_not_awaited()
+        self.provider.grade_homework_batch.assert_not_awaited()
+
+
+if __name__ == "__main__":
+    unittest.main()

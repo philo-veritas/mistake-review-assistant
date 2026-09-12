@@ -15,6 +15,8 @@
 .
 ├── main.py              # FastAPI 路由、模型调用、静态前端入口
 ├── case_store.py        # SQLite 教师案例与审核状态
+├── batch_analysis.py    # 单页批量任务路由、并发与重试控制
+├── batch_store.py       # SQLite 批量任务进度及逐份结果，不存原图
 ├── db.py                # SQLite 学生错题与班级聚合查询
 ├── providers/           # OpenAI 兼容模型 Provider
 ├── web/
@@ -62,7 +64,12 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 | `GET /healthz` | 返回 `{"status":"ok"}` |
 | `GET /api/cases` | 返回最近案例摘要 |
 | `POST /api/cases/demo` | 创建明确标记的演示案例 |
-| `POST /api/cases/analyze` | 分析 `{images:[{url,file_type}],meta}` 并保存案例 |
+| `POST /api/cases/analyze` | 保留原 1 至 6 张同步分析兼容接口，React 上传不再调用 |
+| `POST /api/analysis-jobs` | 用 `{meta,files:[{name}]}` 建立最多 60 份的任务 |
+| `GET /api/analysis-jobs/{id}` | 读取任务、模板、逐份结果及各状态数量 |
+| `POST /api/analysis-jobs/{id}/batch` | 用 `{items:[{id,url}]}` 上传和批改最多 4 张，模板未建立时仅接受首张 |
+| `PATCH /api/analysis-jobs/{id}/items/{item_id}` | 用 `{action:"exclude"}` 排除待上传或异常图片 |
+| `POST /api/analysis-jobs/{id}/finalize` | 按有效结果生成一次报告，返回含 `case_id` 的任务 |
 | `GET /api/cases/{id}` | 读取完整案例及结构化 `report` |
 | `PATCH /api/cases/{id}` | 用 `{report,status}` 保存教师修改与审核状态 |
 | `POST /api/cases/{id}/questions/{tier}/{index}/illustration` | 生成并保存指定题目的插图，`index` 从 0 开始 |
@@ -82,7 +89,10 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 - 慢速插图请求完成后，后端应在事务中合并到最新报告，避免用请求前的整份报告覆盖审核修改或其他题目的插图。
 - `illustration_url` 由插图接口管理，报告 PATCH 保留数据库中的最新图片；图片发生变化后必须重新审核。
 - 上传前在浏览器压缩图片：单张最长边 1600px、JPEG 质量 0.82；批量最长边 1280px、质量 0.72。上传失败保留文件和班级信息，提交期间防止重复请求。
-- 作业主题选填。留空时由同一次视觉分析提取 `class_info.homework_topic`，手填主题优先；保存时案例摘要、报告标题和导出使用同一个主题。无法判断或实时分析失败时保留“本次作业”，不得把演示题目主题当作识别结果。
+- 批量前提为同班、同一份单页作业，每张图片是一份完整提交。首张提取全部题目并独立求解参考答案，手写答案不得作为答案依据；首张也批改且仅计数一次。后续核对题干、选项和关键数值，不能仅凭主题一致判为同份作业。
+- 作业主题选填。新批量流程从首张模板提取主题，手填优先；案例摘要、报告标题和导出使用同一个主题。不能把演示题目主题当作识别结果。
+- 逐份状态为 pending、processing、valid、needs_review、failed、excluded。不一致、不完整或不清晰的作业进入待核查，失败项可重试，异常项可替换或排除。仅 valid 纳入统计，禁止用演示结果填补。
+- `providers/batch_report.py` 用逐题计数计算正确率与知识点错误率：未作答计入分母，unreadable 不计；不平均各批百分比，不推测学生层级人数或平均分。全部批次结束后仅生成一次 A/B/C 练习。报告保留 `batch_summary` 与来源 `batch_job_id`。
 - HTML 导出包含 A/B/C 各层；学生版不含答案与解析，教师版包含。导出文件内嵌排版 CSS，不能依赖工作台样式。
 - 导出插图保持原比例，屏幕区域最大 240px × 150px，打印区域最大 58mm × 35mm。避免题目内容在分页处断开。
 - 视觉细节以 `DESIGN.md` 和 `web/src/styles.css` 为准。工具图标使用 Lucide，保持桌面和移动端文字、控件与图片无溢出。
@@ -92,6 +102,8 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 `case_store.py` 和 `db.py` 通过 `asyncio.to_thread` 包装 SQLite 同步操作，异步路由中禁止直接执行阻塞数据库调用。SQLite 开启 WAL，数据库路径由 `SQLITE_DB_PATH` 配置。
 
 教师案例将结构化报告保存在 `analysis_cases.report_json`，审核状态与可选插图随报告持久化。生成原图文件不另建磁盘目录；`illustration_url` 可以是远程 URL 或 data URL。
+
+`analysis_batches` 保存模板、进度和逐份批改结果，不存图片 data URL。报告与任务完成标记在同一事务内落库，重复生成不能覆盖已审核案例。批量任务依赖单 worker 的任务锁及最多 2 个并发模型调用；每批最多 4 张、请求体最多 10 MiB。启动时将中断项恢复为可重试失败状态。刷新可读取已完成结果，未发送或需重试的原图由用户重新选择。
 
 历史错题表 `wrong_questions` 字段包括班级、姓名、学科、年级、题干、知识点、错因、建议、`report_md` 和创建时间。班级查询按班级与学科过滤，高频错题按知识点归并。当前运行时不依赖 Supabase。
 

@@ -15,8 +15,9 @@ import base64
 import binascii
 import json
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 from urllib.parse import urlparse
 
 import httpx
@@ -30,6 +31,8 @@ from fastapi.staticfiles import StaticFiles
 from providers import AnalysisContext, OpenAIAnalysisProvider, ProviderError
 from providers.teacher_report import normalize_teacher_report
 import case_store
+import batch_store
+from batch_analysis import router as batch_router
 
 # ---------- 配置 ----------
 BASE_DIR = Path(__file__).resolve().parent
@@ -58,7 +61,15 @@ DEMO_FALLBACK_ENABLED = os.getenv("DEMO_FALLBACK_ENABLED", "1").strip().lower() 
     "off",
 }
 
-app = FastAPI(title="智能错题与分层作业助手", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    await batch_store.recover_interrupted()
+    yield
+
+
+app = FastAPI(title="智能错题与分层作业助手", version="1.0.0", lifespan=lifespan)
+app.include_router(batch_router)
 
 app.mount(
     "/assets", StaticFiles(directory=WEB_DIST / "assets", check_dir=False), name="web-assets"

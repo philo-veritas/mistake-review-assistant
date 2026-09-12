@@ -122,6 +122,7 @@ function App() {
   const [error, setError] = useState("");
   const [showStudentPreview, setShowStudentPreview] = useState(false);
   const [showUpload, setShowUpload] = useState(false);
+  const [uploadJobId, setUploadJobId] = useState(null);
   const jobLocks = useRef(new Set());
   const caseDrafts = useRef(new Map());
   const loadSequence = useRef(0);
@@ -579,7 +580,7 @@ function App() {
           <Metric
             label="作业份数"
             value={overview.total_students ?? "—"}
-            hint="按上传作业份数统计"
+            hint={report.batch_summary ? "纳入统计的有效作业" : "按上传作业份数统计"}
           />
           <Metric
             label="班级正确率"
@@ -604,6 +605,10 @@ function App() {
             tone="focus"
           />
         </section>
+        {report.batch_summary && <div className="batch-provenance">
+          <span>提交 {report.batch_summary.submitted_count} 份 · 有效 {report.batch_summary.valid_count} 份 · 未纳入统计 {report.batch_summary.submitted_count - report.batch_summary.valid_count} 份</span>
+          {report.batch_job_id && <button className="text-button" onClick={() => { setUploadJobId(report.batch_job_id); setShowUpload(true); }}>查看处理记录<ChevronRight size={14} /></button>}
+        </div>}
         <div className="workspace">
           <div className="left-column">
             <section className="panel">
@@ -815,13 +820,15 @@ function App() {
       )}
       {showUpload && (
         <UploadDialog
-          onClose={() => setShowUpload(false)}
+          initialJobId={uploadJobId}
+          onClose={() => { setShowUpload(false); setUploadJobId(null); }}
           onComplete={(data) => {
-            setActiveCase(data);
-            setCases((items) => [data, ...items]);
+            setActiveCase(caseDrafts.current.get(data.id) || data);
+            setCases((items) => [data, ...items.filter((item) => item.id !== data.id)]);
             setTier("A");
             setQuestionIndex(0);
             setShowUpload(false);
+            setUploadJobId(null);
             notify(data.notice || "分析完成，请逐题审核");
           }}
         />
