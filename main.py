@@ -824,7 +824,22 @@ async def api_run(request: Request) -> Response:
         if role == "teacher":
             data, err = await _analyze_images(role, file_objs, meta, user_note)
             if err:
-                content = err
+                if DEMO_FALLBACK_ENABLED:
+                    fallback = normalize_teacher_report(
+                        case_store._demo_report(),
+                        AnalysisContext(
+                            subject=meta.get("subject") or DEFAULT_SUBJECT,
+                            grade=meta.get("grade") or DEFAULT_GRADE,
+                            class_name=meta.get("class_name") or DEFAULT_CLASS_NAME,
+                            homework_topic=meta.get("homework_topic") or user_note or DEFAULT_HOMEWORK_TOPIC,
+                        ),
+                        len(file_objs),
+                    )
+                    content = "⚠️ 实时分析暂不可用，已载入演示报告。\n\n" + _format_teacher_report(
+                        {"final_report": fallback}, image_count=len(file_objs)
+                    )
+                else:
+                    content = "教师分析暂时不可用，请稍后重试。"
             else:
                 content = _format_teacher_report(data or {}, image_count=len(file_objs))
             return JSONResponse({"messages": [{"type": "ai", "content": content}]}, status_code=200)
