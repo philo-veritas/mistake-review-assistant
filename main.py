@@ -15,7 +15,6 @@ import base64
 import binascii
 import json
 import os
-import copy
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -27,13 +26,14 @@ load_dotenv(Path(__file__).resolve().parent / ".env")
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from providers import AnalysisContext, OpenAIAnalysisProvider, ProviderError
 from providers.teacher_report import normalize_teacher_report
 import case_store
 
 # ---------- 配置 ----------
 BASE_DIR = Path(__file__).resolve().parent
-INDEX_HTML = BASE_DIR / "index.html"
+WEB_DIST = BASE_DIR / "web" / "dist"
 
 COZE_BASE_URL = os.environ.get("COZE_RUN_BASE", "")
 COZE_RUN_URL = f"{COZE_BASE_URL}/run" if COZE_BASE_URL else ""
@@ -59,6 +59,10 @@ DEMO_FALLBACK_ENABLED = os.getenv("DEMO_FALLBACK_ENABLED", "1").strip().lower() 
 }
 
 app = FastAPI(title="智能错题与分层作业助手", version="1.0.0")
+
+app.mount(
+    "/assets", StaticFiles(directory=WEB_DIST / "assets", check_dir=False), name="web-assets"
+)
 
 
 def _openai_provider() -> OpenAIAnalysisProvider:
@@ -100,11 +104,16 @@ async def _analyze_images(
 # ---------- 基础页面 ----------
 @app.get("/")
 async def index() -> Response:
-    """返回前端单页 HTML。"""
-    if not INDEX_HTML.exists():
-        return Response(content="index.html not found", status_code=500)
+    """Serve the React production build without caching its asset manifest."""
+    production_index = WEB_DIST / "index.html"
+    if not production_index.exists():
+        return Response(
+            content="Frontend build missing. Run: npm --prefix web ci && npm --prefix web run build",
+            status_code=503,
+            media_type="text/plain",
+        )
     return FileResponse(
-        INDEX_HTML,
+        production_index,
         media_type="text/html; charset=utf-8",
         headers={"Cache-Control": "no-store"},
     )
@@ -244,7 +253,7 @@ async def update_analysis_case(case_id: str, request: Request) -> Response:
 @app.post("/api/cases/{case_id}/questions/{tier}/{question_index}/illustration")
 async def generate_question_illustration(case_id: str, tier: str, question_index: int, request: Request) -> Response:
     """Generate and persist an optional illustration for one reviewed question."""
-    if tier not in {"A", "B", "C"} or question_index < 0 or question_index > 2:
+    if tier not in {"A", "B", "C"} or question_index < 0:
         return JSONResponse({"error": "题目位置无效"}, status_code=400)
     case = await case_store.get_case(case_id)
     if not case:
@@ -279,9 +288,9 @@ async def generate_question_illustration(case_id: str, tier: str, question_index
             raise ProviderError("图片生成结果无效")
     except ProviderError:
         return JSONResponse({"error": "图片生成暂时不可用，请稍后重试。"}, status_code=502)
-    updated = copy.deepcopy(report)
-    updated["layered_homework"][tier]["questions"][question_index]["illustration_url"] = image_url
-    saved = await case_store.update_case(case_id, updated, "reviewing")
+    saved = await case_store.attach_question_illustration(
+        case_id, tier, question_index, image_url
+    )
     if not saved:
         return JSONResponse({"error": "案例不存在"}, status_code=404)
     return JSONResponse({"case": saved, "illustration_url": image_url, "notice": "情境插图已生成"})
@@ -293,6 +302,16 @@ def _is_safe_image_url(value: str) -> bool:
         return len(value) <= 4 * 1024 * 1024
     parsed = urlparse(value)
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+@app.delete("/api/cases/{case_id}/questions/{tier}/{question_index}/illustration")
+async def remove_question_illustration(case_id: str, tier: str, question_index: int) -> Response:
+    if tier not in {"A", "B", "C"} or question_index < 0:
+        return JSONResponse({"error": "题目位置无效"}, status_code=400)
+    saved = await case_store.attach_question_illustration(case_id, tier, question_index, None)
+    if not saved:
+        return JSONResponse({"error": "案例或题目不存在"}, status_code=404)
+    return JSONResponse({"case": saved, "notice": "情境插图已移除"})
 
 
 # ---------- 工具函数 ----------

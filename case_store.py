@@ -127,10 +127,92 @@ async def update_case(case_id: str, report: dict[str, Any], status: str = "revie
         raise ValueError("report must be a non-empty object")
     if status not in VALID_STATUSES:
         raise ValueError("invalid case status")
+    homework = report.get("layered_homework", {})
+    if not isinstance(homework, dict) or any(
+        not isinstance(layer, dict)
+        or not isinstance(layer.get("questions", []), list)
+        or any(not isinstance(question, dict) for question in layer.get("questions", []))
+        for layer in homework.values()
+    ):
+        raise ValueError("invalid layered homework")
 
     def _update() -> dict[str, Any] | None:
         with _connect() as conn:
-            conn.execute("UPDATE analysis_cases SET report_json=?, status=? WHERE id=?", (json.dumps(report, ensure_ascii=False), status, case_id))
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT report_json FROM analysis_cases WHERE id=?", (case_id,)).fetchone()
+            if not row:
+                return None
+            current_report = json.loads(row["report_json"])
+            next_report = json.loads(json.dumps(report))
+            # Image fields belong to the illustration endpoints. A report
+            # snapshot submitted during generation must not replace a new image.
+            for tier, layer in next_report.get("layered_homework", {}).items():
+                current_questions = current_report.get("layered_homework", {}).get(tier, {}).get("questions", [])
+                for index, question in enumerate(layer.get("questions", [])):
+                    current = current_questions[index] if index < len(current_questions) else {}
+                    image_url = current.get("illustration_url")
+                    if question.get("illustration_url") != image_url:
+                        question["approved"] = False
+                    if image_url:
+                        question["illustration_url"] = image_url
+                    else:
+                        question.pop("illustration_url", None)
+            pending = any(
+                not question.get("approved")
+                for layer in next_report.get("layered_homework", {}).values()
+                for question in layer.get("questions", [])
+            )
+            next_status = "reviewing" if pending else status
+            conn.execute("UPDATE analysis_cases SET report_json=?, status=? WHERE id=?", (json.dumps(next_report, ensure_ascii=False), next_status, case_id))
             conn.commit()
         return _get_sync(case_id)
     return await asyncio.to_thread(_update)
+
+
+def _attach_illustration_sync(
+    case_id: str, tier: str, question_index: int, illustration_url: str | None
+) -> dict[str, Any] | None:
+    """Merge one generated image into the latest report in a transaction.
+
+    Illustration generation can take minutes. Reading and writing the entire
+    report around that request would overwrite edits made while the provider
+    was running, so this function always loads the newest JSON immediately
+    before updating the single question.
+    """
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT report_json FROM analysis_cases WHERE id = ?", (case_id,)
+        ).fetchone()
+        if not row:
+            return None
+        report = json.loads(row["report_json"])
+        questions = (
+            report.get("layered_homework", {}).get(tier, {}).get("questions", [])
+            if isinstance(report, dict)
+            else []
+        )
+        if not isinstance(questions, list) or question_index < 0 or question_index >= len(questions):
+            return None
+        question = questions[question_index]
+        if not isinstance(question, dict):
+            return None
+        if illustration_url:
+            question["illustration_url"] = illustration_url
+        else:
+            question.pop("illustration_url", None)
+        question["approved"] = False
+        conn.execute(
+            "UPDATE analysis_cases SET report_json=?, status=? WHERE id=?",
+            (json.dumps(report, ensure_ascii=False), "reviewing", case_id),
+        )
+        conn.commit()
+    return _get_sync(case_id)
+
+
+async def attach_question_illustration(
+    case_id: str, tier: str, question_index: int, illustration_url: str | None
+) -> dict[str, Any] | None:
+    return await asyncio.to_thread(
+        _attach_illustration_sync, case_id, tier, question_index, illustration_url
+    )
