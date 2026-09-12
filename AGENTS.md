@@ -63,7 +63,7 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 | `GET /assets/...` | 提供 Vite 构建后的静态资源 |
 | `GET /healthz` | 返回 `{"status":"ok"}` |
 | `GET /api/cases` | 返回最近案例摘要 |
-| `POST /api/cases/demo` | 创建明确标记的演示案例 |
+| `POST /api/cases/demo` | 首次创建演示案例，之后复用已有演示案例并保留修改、插图及审核状态；历史多条时选择最近创建的一条 |
 | `POST /api/cases/analyze` | 保留原 1 至 6 张同步分析兼容接口，React 上传不再调用 |
 | `POST /api/analysis-jobs` | 用 `{meta,files:[{name}]}` 建立最多 60 份的任务 |
 | `GET /api/analysis-jobs/{id}` | 读取任务、模板、逐份结果及各状态数量 |

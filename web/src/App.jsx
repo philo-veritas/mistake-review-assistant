@@ -197,9 +197,9 @@ function App() {
     const response = await fetch("/api/cases/demo", { method: "POST" });
     if (!response.ok) await apiError(response, "演示案例创建失败");
     const data = await response.json();
-    setCases((items) => [data, ...items]);
+    setCases((items) => [data, ...items.filter((item) => item.id !== data.id)]);
     if (!cancelled && sequence === loadSequence.current) {
-      setActiveCase(data);
+      setActiveCase(caseDrafts.current.get(data.id) || data);
       setTier("A");
       setQuestionIndex(0);
     }

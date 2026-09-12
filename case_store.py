@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import uuid
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -74,7 +75,30 @@ def _save_sync(case_id: str, report: dict[str, Any], *, source_mode: str = "demo
 
 
 async def create_demo_case() -> dict[str, Any]:
-    return await asyncio.to_thread(_save_sync, "demo-" + uuid.uuid4().hex[:8], _demo_report())
+    def _get_or_create() -> dict[str, Any]:
+        with closing(_connect()) as conn, conn:
+            # Serialize the lookup and insert so simultaneous clicks reuse one row.
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM analysis_cases WHERE source_mode='demo' "
+                "ORDER BY datetime(created_at) DESC, rowid DESC LIMIT 1"
+            ).fetchone()
+            if row is None:
+                report = _demo_report()
+                context = report["class_info"]
+                case_id = "demo-" + uuid.uuid4().hex[:8]
+                conn.execute(
+                    "INSERT INTO analysis_cases "
+                    "(id,class_name,subject,grade,homework_topic,source_mode,report_json,status,created_at) "
+                    "VALUES (?,?,?,?,?,'demo',?,'reviewing',?)",
+                    (case_id, context["class_name"], context["subject"], context["grade"],
+                     context["homework_topic"], json.dumps(report, ensure_ascii=False), _now()),
+                )
+                row = conn.execute("SELECT * FROM analysis_cases WHERE id=?", (case_id,)).fetchone()
+            data = dict(row)
+            data["report"] = json.loads(data.pop("report_json"))
+            return data
+    return await asyncio.to_thread(_get_or_create)
 
 
 async def create_case(
