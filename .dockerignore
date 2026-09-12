@@ -1,0 +1,17 @@
+**
+!Dockerfile
+!requirements.txt
+!start.sh
+!main.py
+!app_logging.py
+!batch_analysis.py
+!batch_store.py
+!case_store.py
+!db.py
+!pdf_export.py
+!providers/
+!providers/**
+providers/**/__pycache__/
+!web/
+!web/dist/
+!web/dist/**
