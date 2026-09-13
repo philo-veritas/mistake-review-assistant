@@ -29,6 +29,14 @@ def _connect() -> sqlite3.Connection:
             report_json TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL
         )"""
     )
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(analysis_cases)").fetchall()}
+    if "user_id" not in columns:
+        try:
+            conn.execute("ALTER TABLE analysis_cases ADD COLUMN user_id TEXT")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_analysis_cases_user_created ON analysis_cases(user_id, created_at DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_analysis_cases_created_at ON analysis_cases(created_at DESC)")
     return conn
 
@@ -53,7 +61,7 @@ def _demo_report() -> dict[str, Any]:
     }
 
 
-def _save_sync(case_id: str, report: dict[str, Any], *, source_mode: str = "demo", context: dict[str, str] | None = None) -> dict[str, Any]:
+def _save_sync(case_id: str, report: dict[str, Any], *, source_mode: str = "demo", context: dict[str, str] | None = None, user_id: str | None = None) -> dict[str, Any]:
     ctx = context or {}
     # Empty strings should behave like omitted context values; this keeps live
     # cases readable when a client only supplies a subset of metadata.
@@ -67,32 +75,33 @@ def _save_sync(case_id: str, report: dict[str, Any], *, source_mode: str = "demo
         "report_json": json.dumps(report, ensure_ascii=False),
         "status": "reviewing",
         "created_at": _now(),
+        "user_id": user_id,
     }
     with _connect() as conn:
-        conn.execute("INSERT OR REPLACE INTO analysis_cases VALUES (:id,:class_name,:subject,:grade,:homework_topic,:source_mode,:report_json,:status,:created_at)", row)
+        conn.execute("INSERT OR REPLACE INTO analysis_cases (id,class_name,subject,grade,homework_topic,source_mode,report_json,status,created_at,user_id) VALUES (:id,:class_name,:subject,:grade,:homework_topic,:source_mode,:report_json,:status,:created_at,:user_id)", row)
         conn.commit()
     return {**row, "report": report}
 
 
-async def create_demo_case() -> dict[str, Any]:
+async def create_demo_case(user_id: str | None = None) -> dict[str, Any]:
     def _get_or_create() -> dict[str, Any]:
         with closing(_connect()) as conn, conn:
             # Serialize the lookup and insert so simultaneous clicks reuse one row.
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT * FROM analysis_cases WHERE source_mode='demo' "
-                "ORDER BY datetime(created_at) DESC, rowid DESC LIMIT 1"
-            ).fetchone()
+            if user_id is None:
+                row = conn.execute("SELECT * FROM analysis_cases WHERE source_mode='demo' AND user_id IS NULL ORDER BY datetime(created_at) DESC, rowid DESC LIMIT 1").fetchone()
+            else:
+                row = conn.execute("SELECT * FROM analysis_cases WHERE source_mode='demo' AND user_id=? ORDER BY datetime(created_at) DESC, rowid DESC LIMIT 1", (user_id,)).fetchone()
             if row is None:
                 report = _demo_report()
                 context = report["class_info"]
                 case_id = "demo-" + uuid.uuid4().hex[:8]
                 conn.execute(
                     "INSERT INTO analysis_cases "
-                    "(id,class_name,subject,grade,homework_topic,source_mode,report_json,status,created_at) "
-                    "VALUES (?,?,?,?,?,'demo',?,'reviewing',?)",
+                "(id,class_name,subject,grade,homework_topic,source_mode,report_json,status,created_at,user_id) "
+                    "VALUES (?,?,?,?,?,'demo',?,'reviewing',?,?)",
                     (case_id, context["class_name"], context["subject"], context["grade"],
-                     context["homework_topic"], json.dumps(report, ensure_ascii=False), _now()),
+                     context["homework_topic"], json.dumps(report, ensure_ascii=False), _now(), user_id),
                 )
                 row = conn.execute("SELECT * FROM analysis_cases WHERE id=?", (case_id,)).fetchone()
             data = dict(row)
@@ -106,6 +115,7 @@ async def create_case(
     context: dict[str, str],
     *,
     source_mode: str = "live",
+    user_id: str | None = None,
 ) -> dict[str, Any]:
     """Persist an analysed case.
 
@@ -118,7 +128,7 @@ async def create_case(
         ("live-" if source_mode == "live" else "demo-fallback-") + uuid.uuid4().hex[:8],
         report,
         source_mode=source_mode,
-        context=context,
+        context=context, user_id=user_id,
     )
 
 
@@ -132,8 +142,18 @@ def _get_sync(case_id: str) -> dict[str, Any] | None:
     return data
 
 
-async def get_case(case_id: str) -> dict[str, Any] | None:
-    return await asyncio.to_thread(_get_sync, case_id)
+async def get_case(case_id: str, user_id: str | None = None) -> dict[str, Any] | None:
+    if user_id is None:
+        return await asyncio.to_thread(_get_sync, case_id)
+    return await asyncio.to_thread(_get_sync_owned, case_id, user_id)
+
+
+def _get_sync_owned(case_id: str, user_id: str) -> dict[str, Any] | None:
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM analysis_cases WHERE id = ? AND user_id = ?", (case_id, user_id)).fetchone()
+    if not row:
+        return None
+    data = dict(row); data["report"] = json.loads(data.pop("report_json")); return data
 
 
 def _list_sync() -> list[dict[str, Any]]:
@@ -142,11 +162,19 @@ def _list_sync() -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-async def list_cases() -> list[dict[str, Any]]:
-    return await asyncio.to_thread(_list_sync)
+async def list_cases(user_id: str | None = None) -> list[dict[str, Any]]:
+    if user_id is None:
+        return await asyncio.to_thread(_list_sync)
+    return await asyncio.to_thread(lambda: _list_owned_sync(user_id))
 
 
-async def update_case(case_id: str, report: dict[str, Any], status: str = "reviewing") -> dict[str, Any] | None:
+def _list_owned_sync(user_id: str) -> list[dict[str, Any]]:
+    with _connect() as conn:
+        rows = conn.execute("SELECT id,class_name,subject,grade,homework_topic,source_mode,status,created_at FROM analysis_cases WHERE user_id=? ORDER BY datetime(created_at) DESC LIMIT 20", (user_id,)).fetchall()
+    return [dict(row) for row in rows]
+
+
+async def update_case(case_id: str, report: dict[str, Any], status: str = "reviewing", user_id: str | None = None) -> dict[str, Any] | None:
     if not isinstance(report, dict) or not report:
         raise ValueError("report must be a non-empty object")
     if status not in VALID_STATUSES:
@@ -163,7 +191,7 @@ async def update_case(case_id: str, report: dict[str, Any], status: str = "revie
     def _update() -> dict[str, Any] | None:
         with _connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT report_json FROM analysis_cases WHERE id=?", (case_id,)).fetchone()
+            row = conn.execute("SELECT report_json FROM analysis_cases WHERE id=? AND (user_id IS ? OR user_id=?)", (case_id, user_id, user_id)).fetchone()
             if not row:
                 return None
             current_report = json.loads(row["report_json"])
@@ -194,7 +222,7 @@ async def update_case(case_id: str, report: dict[str, Any], status: str = "revie
 
 
 def _attach_illustration_sync(
-    case_id: str, tier: str, question_index: int, illustration_url: str | None
+    case_id: str, tier: str, question_index: int, illustration_url: str | None, user_id: str | None = None
 ) -> dict[str, Any] | None:
     """Merge one generated image into the latest report in a transaction.
 
@@ -206,7 +234,7 @@ def _attach_illustration_sync(
     with _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            "SELECT report_json FROM analysis_cases WHERE id = ?", (case_id,)
+            "SELECT report_json FROM analysis_cases WHERE id = ? AND (user_id IS ? OR user_id=?)", (case_id, user_id, user_id)
         ).fetchone()
         if not row:
             return None
@@ -235,8 +263,8 @@ def _attach_illustration_sync(
 
 
 async def attach_question_illustration(
-    case_id: str, tier: str, question_index: int, illustration_url: str | None
+    case_id: str, tier: str, question_index: int, illustration_url: str | None, user_id: str | None = None
 ) -> dict[str, Any] | None:
     return await asyncio.to_thread(
-        _attach_illustration_sync, case_id, tier, question_index, illustration_url
+        _attach_illustration_sync, case_id, tier, question_index, illustration_url, user_id
     )

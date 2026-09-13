@@ -1,0 +1,52 @@
+.home-page { min-height: 100vh; background: #f4f6f8; color: #18232d; }
+.home-nav { height: 76px; padding: 0 max(24px, calc((100% - 1240px) / 2)); display: flex; align-items: center; justify-content: space-between; background: #fff; border-bottom: 1px solid #e2e7ea; color: #18232d; }
+.home-brand { display: inline-flex; align-items: center; gap: 11px; color: inherit; text-decoration: none; }
+.home-brand-mark { width: 32px; height: 32px; display: grid; place-items: center; background: #315bd6; color: #fff; border-radius: 8px; }
+.home-brand strong, .home-brand small { display: block; }
+.home-brand strong { font: 600 17px "Noto Serif SC", serif; }
+.home-brand small { margin-top: 3px; color: #72808a; font-size: 10px; letter-spacing: .08em; }
+.home-nav-link { display: inline-flex; align-items: center; gap: 7px; color: #315bd6; font-size: 12px; text-decoration: none; }
+.home-nav-link:hover { color: #254cc0; }
+.home-hero { max-width: 1240px; min-height: 600px; margin: auto; padding: 82px 24px 88px; display: grid; grid-template-columns: minmax(0, .92fr) minmax(420px, .86fr); gap: 68px; align-items: center; }
+.home-kicker { display: flex; align-items: center; gap: 9px; margin: 0 0 18px; color: #398e77; font: 600 11px ui-monospace, monospace; letter-spacing: .08em; text-transform: uppercase; }
+.home-kicker span { width: 26px; height: 2px; background: #e47d66; display: inline-block; }
+.home-hero h1 { max-width: 560px; margin: 0; font: 600 64px/1.12 "Noto Serif SC", serif; }
+.home-hero h1 em, .home-section-intro em { color: #315bd6; font-style: normal; }
+.home-lede { max-width: 455px; margin: 25px 0 31px; color: #72808a; font-size: 16px; line-height: 1.9; }
+.home-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.home-button { min-height: 46px; display: inline-flex; align-items: center; gap: 9px; padding: 0 16px; border-radius: 6px; text-decoration: none; font-size: 13px; transition: transform .2s ease, box-shadow .2s ease; }
+.home-button:hover { transform: translateY(-2px); }
+.home-button-primary { background: #315bd6; color: #fff; box-shadow: 0 10px 24px rgba(49,91,214,.2); }
+.home-button-quiet { border: 1px solid #d4dce0; color: #18232d; background: #fff; }
+.home-trust { display: flex; flex-wrap: wrap; gap: 17px; margin-top: 22px; color: #72808a; font-size: 11px; }
+.home-trust span { display: inline-flex; align-items: center; gap: 5px; }
+.home-trust svg { color: #398e77; }
+.home-hero-art { min-height: 445px; position: relative; padding: 28px 26px; background: #dce7e4; border: 1px solid #c8d7d3; overflow: hidden; box-shadow: 16px 20px 0 #202c35; }
+.home-hero-art:before { content: ""; position: absolute; inset: 17px; border: 1px solid rgba(84,115,107,.28); pointer-events: none; }
+.home-art-caption { position: relative; z-index: 1; display: flex; justify-content: space-between; color: #54736b; font: 10px ui-monospace, monospace; letter-spacing: .1em; }
+.home-paper { position: relative; z-index: 1; width: min(100%, 390px); margin: 27px auto 0; padding: 25px 25px 22px; background: #fffdf8; box-shadow: 0 20px 35px rgba(32,44,53,.16); transform: rotate(-2deg); }
+.home-paper-top { display: flex; justify-content: space-between; color: #72808a; font: 9px ui-monospace, monospace; }
+.home-paper-title { margin-top: 25px; font: 600 24px/1.3 "Noto Serif SC", serif; }
+.home-paper-rule { height: 1px; margin: 18px 0; background: #e2e7ea; }
+.home-paper-row { display: grid; grid-template-columns: 1fr 45px 1.45fr; align-items: center; gap: 8px; margin: 13px 0; color: #72808a; font-size: 11px; }
+.home-paper-row strong { color: #18232d; font: 600 18px ui-monospace, monospace; }
+.home-bar { height: 7px; overflow: hidden; display: block; background: #edf0f2; border-radius: 5px; }
+.home-bar b { height: 100%; display: block; background: #398e77; border-radius: 5px; }
+.home-bar.coral b { background: #e47d66; }
+.home-paper-note { display: flex; align-items: center; gap: 7px; margin: 20px 0; padding: 11px 12px; background: #edf5f1; color: #398e77; font-size: 11px; }
+.home-paper-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+.home-paper-grid > div { display: grid; gap: 4px; padding: 10px 8px; border-top: 3px solid #315bd6; background: #f5f7fa; }
+.home-paper-grid > div:nth-child(2) { border-color: #398e77; }.home-paper-grid > div:nth-child(3) { border-color: #e47d66; }
+.home-paper-grid small { font: 600 12px ui-monospace, monospace; color: #315bd6; }.home-paper-grid > div:nth-child(2) small { color: #398e77; }.home-paper-grid > div:nth-child(3) small { color: #e47d66; }
+.home-paper-grid b { font-size: 10px; }.home-paper-grid span { color: #72808a; font-size: 9px; }
+.home-float { position: absolute; z-index: 2; display: inline-flex; align-items: center; gap: 8px; padding: 11px 13px; color: #fff; background: #202c35; box-shadow: 0 8px 18px rgba(32,44,53,.2); font-size: 11px; }
+.home-float-top { top: 112px; right: -16px; }.home-float-bottom { bottom: 38px; left: -17px; color: #dce7e4; }.home-float-bottom b { color: #fff; }.home-float-dot { width: 7px; height: 7px; border-radius: 50%; background: #e47d66; }
+.home-marquee { display: flex; justify-content: center; gap: 23px; padding: 17px 24px; background: #e47d66; color: #fff; font: 11px ui-monospace, monospace; letter-spacing: .17em; }.home-marquee i { opacity: .6; font-style: normal; }
+.home-features { max-width: 1240px; margin: auto; padding: 105px 24px 112px; display: grid; grid-template-columns: .85fr 1.15fr; gap: 90px; }
+.home-section-intro h2 { margin: 0; font: 600 39px/1.35 "Noto Serif SC", serif; }
+.home-feature-list { display: grid; gap: 0; }.home-feature { padding: 22px 0 25px; border-top: 1px solid #d6dfe2; }.home-feature:last-child { border-bottom: 1px solid #d6dfe2; }
+.home-feature-head { display: flex; align-items: center; justify-content: space-between; color: #315bd6; }.home-feature-head span { font: 11px ui-monospace, monospace; color: #72808a; }.home-feature h3 { margin: 20px 0 7px; font-size: 19px; }.home-feature p { max-width: 500px; margin: 0; color: #72808a; font-size: 13px; line-height: 1.8; }
+.home-roles { display: grid; grid-template-columns: 1fr 1fr; }.home-role { min-height: 300px; padding: 50px max(24px, calc((100vw - 1192px) / 2)); display: flex; justify-content: space-between; gap: 20px; }.home-role h2 { margin: 8px 0 14px; font: 600 30px "Noto Serif SC", serif; }.home-role p:not(.home-role-label) { max-width: 350px; margin: 0 0 24px; font-size: 13px; line-height: 1.8; }.home-role a { display: inline-flex; align-items: center; gap: 7px; color: inherit; font-size: 12px; font-weight: 600; text-decoration: none; }.home-role-label { margin: 0; font: 10px ui-monospace, monospace; letter-spacing: .12em; }.home-role-number { align-self: flex-end; font: 72px ui-monospace, monospace; opacity: .2; }.home-role-teacher { background: #202c35; color: #fff; }.home-role-teacher .home-role-label { color: #e47d66; }.home-role-student { background: #dce7e4; color: #18232d; }.home-role-student .home-role-label { color: #398e77; }
+.home-footer { max-width: 1240px; margin: auto; padding: 28px 24px; display: flex; justify-content: space-between; gap: 20px; color: #72808a; font-size: 11px; }
+@media (max-width: 800px) { .home-hero { grid-template-columns: 1fr; gap: 45px; padding-top: 58px; }.home-hero-art { min-height: 390px; }.home-features { grid-template-columns: 1fr; gap: 45px; padding-top: 70px; padding-bottom: 75px; }.home-roles { grid-template-columns: 1fr; }.home-role { min-height: 255px; padding: 38px 24px; } }
+@media (max-width: 520px) { .home-nav { height: 68px; padding: 0 16px; }.home-nav-link { font-size: 0; }.home-nav-link svg { width: 19px; height: 19px; }.home-hero { padding: 49px 16px 70px; }.home-hero h1 { font-size: 43px; }.home-lede { font-size: 14px; }.home-hero-art { min-height: 350px; padding: 20px 14px; box-shadow: 9px 12px 0 #202c35; }.home-paper { padding: 19px 17px 17px; }.home-paper-title { font-size: 19px; margin-top: 18px; }.home-float-top { top: 88px; right: -20px; }.home-float-bottom { bottom: 20px; left: -12px; }.home-marquee { gap: 10px; font-size: 9px; letter-spacing: .1em; }.home-section-intro h2 { font-size: 31px; }.home-footer { flex-direction: column; gap: 8px; } }

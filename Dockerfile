@@ -15,7 +15,7 @@ RUN useradd --create-home --uid 10001 workbench \
     && mkdir -p /app/data /app/logs \
     && chown -R workbench:workbench /app
 
-COPY main.py app_logging.py batch_analysis.py batch_store.py case_store.py db.py pdf_export.py start.sh ./
+COPY main.py app_logging.py auth.py manage_accounts.py batch_analysis.py batch_store.py case_store.py db.py pdf_export.py start.sh ./
 COPY student_api.py student_store.py ./
 COPY providers/ ./providers/
 COPY web/dist/ ./web/dist/

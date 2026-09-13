@@ -18,6 +18,17 @@ DEPLOY_RUN_PORT=8767 bash ./start.sh
 
 打开 <http://127.0.0.1:8767>。端口由 `DEPLOY_RUN_PORT` 指定，未设置时默认使用 5000。如果端口已被其他程序占用，换用一个空闲端口。
 
+首次使用需由运维创建账号（页面不提供注册）：
+
+```bash
+python3.12 manage_accounts.py create teacher1 --type teacher
+python3.12 manage_accounts.py create student1 --type student
+python3.12 manage_accounts.py list
+```
+
+账号支持 `reset-password`、`disable`、`enable`；认证上线前的历史数据可用
+`assign-orphans <用户名>` 明确归属。生产 HTTPS 保持 `AUTH_COOKIE_SECURE=1`（默认），本地 HTTP 会按请求协议自动省略 Secure 标志。
+
 Linux 首次部署还需 Chromium 系统依赖及中文字体，见下方“部署与数据”的 PDF 安装步骤。
 
 `start.sh` 在缺少 `web/dist/index.html` 时会安装前端依赖并构建；已有构建产物时直接启动 Python。修改前端源码后需重新执行 `npm --prefix web run build`。
@@ -86,7 +97,7 @@ DEPLOY_RUN_PORT=8767 npm --prefix web run dev
 
 ## 学生端
 
-访问 `/student`，或点击教师工作台顶部的“学生端”。这是独立的作业页面入口，当前仍沿用站点的固定登录；账号及按用户隔离数据的方案已记录到 [后续开发规划](docs/FUTURE_PLAN.md)，尚未实施。当前作业记录由访问该站点的使用者共享。
+访问 `/student`，或点击教师工作台顶部的“学生端”。这是独立的作业页面入口，需使用学生账号登录；教师账号与学生账号的数据和工作区相互隔离。
 
 1. 选择年级、学科，上传自己的同一次作业（1 至 6 页，单张原图最多 15 MiB）。主题可自动提取；浏览器逐张压缩到 1 MB 以内再上传。
 2. 后端按一名学生的一份多页作业分析，展示逐题正确、错误、未作答、未判读状态和个人学习建议，并生成 A/B/C 各 1 至 3 道练习。

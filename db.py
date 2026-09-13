@@ -32,6 +32,13 @@ def _connect() -> sqlite3.Connection:
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA busy_timeout=5000")
     conn.executescript(_SCHEMA)
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(wrong_questions)").fetchall()}
+    if "user_id" not in columns:
+        try:
+            conn.execute("ALTER TABLE wrong_questions ADD COLUMN user_id TEXT")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" not in str(exc).lower():
+                raise
     return conn
 
 
@@ -60,11 +67,12 @@ def _insert_sync(record: dict[str, Any]) -> None:
         "suggestion": str(record.get("suggestion", "") or "").strip(),
         "report_md": str(record.get("report_md", "") or ""),
         "created_at": str(record.get("created_at") or _now()),
+        "user_id": record.get("user_id"),
     }
     with _connect() as conn:
         conn.execute(
             "INSERT INTO wrong_questions (class_name, student_name, subject, grade, question_stem, knowledge_point, error_reason, suggestion, report_md, created_at) "
-            "VALUES (:class_name, :student_name, :subject, :grade, :question_stem, :knowledge_point, :error_reason, :suggestion, :report_md, :created_at)",
+            "VALUES (:class_name, :student_name, :subject, :grade, :question_stem, :knowledge_point, :error_reason, :suggestion, :report_md, :created_at, :user_id)",
             values,
         )
         conn.commit()
@@ -81,12 +89,15 @@ async def insert_wrong_question(record: dict[str, Any]) -> bool:
         return False
 
 
-def _fetch_class_sync(class_name: str, subject: str, limit: int) -> list[dict[str, Any]]:
+def _fetch_class_sync(class_name: str, subject: str, limit: int, user_id: str | None = None) -> list[dict[str, Any]]:
     clauses = ["class_name = ?"]
     params: list[Any] = [class_name]
     if subject:
         clauses.append("subject = ?")
         params.append(subject)
+    if user_id is not None:
+        clauses.append("user_id = ?")
+        params.append(user_id)
     safe_limit = max(1, min(int(limit), 5000))
     with _connect() as conn:
         rows = conn.execute(
@@ -97,13 +108,13 @@ def _fetch_class_sync(class_name: str, subject: str, limit: int) -> list[dict[st
     return [dict(row) for row in rows]
 
 
-async def fetch_class_board(class_name: str, subject: str | None = None, limit: int = 1000) -> dict[str, Any]:
+async def fetch_class_board(class_name: str, subject: str | None = None, limit: int = 1000, user_id: str | None = None) -> dict[str, Any]:
     norm = _norm_class(class_name)
     if not norm:
         return {"empty": True, "reason": "缺少班级名称"}
     subj = (subject or "").strip()
     try:
-        rows = await asyncio.to_thread(_fetch_class_sync, norm, subj, limit)
+        rows = await asyncio.to_thread(_fetch_class_sync, norm, subj, limit, user_id)
     except Exception as exc:  # noqa: BLE001
         print(f"[db] fetch class board failed: {exc}")
         return {"empty": True, "reason": f"数据读取失败：{exc}", "rows": []}
@@ -146,12 +157,15 @@ async def fetch_class_board(class_name: str, subject: str | None = None, limit: 
     return {"empty": False, "overall": overall, "students": student_list, "top_questions": top_questions[:10]}
 
 
-def _fetch_student_sync(class_name: str, student_name: str, subject: str) -> list[dict[str, Any]]:
+def _fetch_student_sync(class_name: str, student_name: str, subject: str, user_id: str | None = None) -> list[dict[str, Any]]:
     clauses = ["class_name = ?", "student_name = ?"]
     params: list[Any] = [class_name, student_name]
     if subject:
         clauses.append("subject = ?")
         params.append(subject)
+    if user_id is not None:
+        clauses.append("user_id = ?")
+        params.append(user_id)
     with _connect() as conn:
         rows = conn.execute(
             "SELECT id, subject, grade, question_stem, knowledge_point, error_reason, suggestion, report_md, created_at FROM wrong_questions "
@@ -160,11 +174,11 @@ def _fetch_student_sync(class_name: str, student_name: str, subject: str) -> lis
     return [dict(row) for row in rows]
 
 
-async def fetch_student_questions(class_name: str, student_name: str, subject: str | None = None) -> dict[str, Any]:
+async def fetch_student_questions(class_name: str, student_name: str, subject: str | None = None, user_id: str | None = None) -> dict[str, Any]:
     norm_class, norm_student = _norm_class(class_name), (student_name or "").strip()
     if not norm_class or not norm_student:
         return {"class_name": norm_class, "student_name": norm_student, "total": 0, "questions": []}
-    rows = await asyncio.to_thread(_fetch_student_sync, norm_class, norm_student, (subject or "").strip())
+    rows = await asyncio.to_thread(_fetch_student_sync, norm_class, norm_student, (subject or "").strip(), user_id)
     questions = [{"id": r.get("id"), "subject": r.get("subject") or "", "grade": r.get("grade") or "", "question_stem": r.get("question_stem") or "", "knowledge_point": r.get("knowledge_point") or "", "error_reason": r.get("error_reason") or "", "suggestion": r.get("suggestion") or "", "report_md": r.get("report_md") or "", "created_at": str(r.get("created_at") or "")} for r in rows]
     return {"class_name": norm_class, "student_name": norm_student, "total": len(questions), "questions": questions}
 

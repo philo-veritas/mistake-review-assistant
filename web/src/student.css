@@ -1,6 +1,7 @@
 .page-loading { padding: 32px; color: var(--muted); }
 .student-shell { min-height: 100vh; }
 .student-shell button, .student-shell a { -webkit-tap-highlight-color: transparent; }
+.student-top-actions { display: flex; align-items: center; gap: 14px; }
 .student-shell button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 38px; }
 .student-shell button:disabled { cursor: default; opacity: .55; }
 .student-shell :focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
@@ -103,6 +104,8 @@
 @media (max-width: 900px) { .student-layout { grid-template-columns: minmax(0, 1fr); gap: 28px; max-width: 760px; } .student-history { border-left: 0; border-top: 1px solid var(--line); padding: 20px 0 0; } .student-history nav { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 520px) {
   .student-topbar { padding: 14px 16px; gap: 12px; flex-wrap: wrap; }
+  .student-topbar .student-brand { flex: 1 1 100%; }
+  .student-top-actions { width: 100%; justify-content: flex-end; gap: 12px; }
   .student-topbar .brand strong { font-size: 17px; }
   .student-layout { padding: 25px 16px 40px; }
   .student-page-heading h1 { font-size: 24px; }

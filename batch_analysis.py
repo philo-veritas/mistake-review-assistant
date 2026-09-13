@@ -11,10 +11,11 @@ from collections import Counter
 from time import monotonic
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import batch_store
+import auth
 from app_logging import exception_details, log_event
 from providers import AnalysisContext, OpenAIAnalysisProvider
 from providers.protocol import ProviderConfigurationError, ProviderError, ProviderResponseError
@@ -78,8 +79,8 @@ def _public(job: dict[str, Any]) -> dict[str, Any]:
     }}}
 
 
-async def _get(job_id: str) -> dict[str, Any]:
-    job = await batch_store.get(job_id)
+async def _get(job_id: str, user_id: str | None = None) -> dict[str, Any]:
+    job = await batch_store.get(job_id, user_id)
     if job is None:
         raise HTTPException(404, "分析任务不存在。")
     return job
@@ -130,7 +131,7 @@ def _image(value: Any) -> str:
 
 
 @router.post("", status_code=201)
-async def create_job(request: Request) -> dict[str, Any]:
+async def create_job(request: Request, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> dict[str, Any]:
     data = await _body(request, 64 * 1024)
     try:
         meta = Metadata.model_validate(data.get("meta")).model_dump()
@@ -142,20 +143,20 @@ async def create_job(request: Request) -> dict[str, Any]:
             raise ValueError
     except (ValidationError, ValueError):
         raise HTTPException(400, "请填写班级信息，并选择 1 至 60 张作业图片。") from None
-    job = await batch_store.create(meta, names)
+    job = await batch_store.create(meta, names, user["id"])
     log_event(logging.INFO, "batch.created", job_id=job["id"], image_count=len(names))
     return _public(job)
 
 
 @router.get("/{job_id}")
-async def get_job(job_id: str) -> dict[str, Any]:
-    return _public(await _get(job_id))
+async def get_job(job_id: str, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> dict[str, Any]:
+    return _public(await _get(job_id, user["id"]))
 
 
 @router.post("/{job_id}/batch")
-async def analyze_batch(job_id: str, request: Request) -> dict[str, Any]:
+async def analyze_batch(job_id: str, request: Request, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> dict[str, Any]:
     async with _lock(job_id):
-        job = await _get(job_id)
+        job = await _get(job_id, user["id"])
         _editable(job)
         data = await _body(request)
         supplied = data.get("items")
@@ -237,9 +238,9 @@ async def analyze_batch(job_id: str, request: Request) -> dict[str, Any]:
 
 
 @router.patch("/{job_id}/items/{item_id}")
-async def exclude_item(job_id: str, item_id: str, request: Request) -> dict[str, Any]:
+async def exclude_item(job_id: str, item_id: str, request: Request, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> dict[str, Any]:
     async with _lock(job_id):
-        job = await _get(job_id)
+        job = await _get(job_id, user["id"])
         _editable(job)
         data = await _body(request, 1024)
         if data.get("action") != "exclude":
@@ -255,9 +256,9 @@ async def exclude_item(job_id: str, item_id: str, request: Request) -> dict[str,
 
 
 @router.post("/{job_id}/finalize")
-async def finalize_job(job_id: str) -> dict[str, Any]:
+async def finalize_job(job_id: str, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> dict[str, Any]:
     async with _lock(job_id):
-        job = await _get(job_id)
+        job = await _get(job_id, user["id"])
         if job["status"] == "completed":
             return _public(job)
         if not job["template"] or not any(item["status"] == "valid" for item in job["items"]):

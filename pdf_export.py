@@ -7,13 +7,15 @@ import logging
 import socket
 import time
 from urllib.parse import quote, urljoin
+from typing import Any
 
 import httpx
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 from playwright.async_api import Error as BrowserError, Route, async_playwright
 
 import case_store
+import auth
 import student_store
 from app_logging import log_event
 
@@ -127,16 +129,16 @@ async def render_pdf(document: str, image_urls: set[str]) -> bytes:
 
 
 @router.post("/api/cases/{case_id}/pdf")
-async def export_case_pdf(case_id: str, request: Request) -> Response:
-    return await _export_pdf(case_id, request, student=False)
+async def export_case_pdf(case_id: str, request: Request, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> Response:
+    return await _export_pdf(case_id, request, student=False, user_id=user["id"])
 
 
 @router.post("/api/student/homework/{work_id}/pdf")
-async def export_student_pdf(work_id: str, request: Request) -> Response:
-    return await _export_pdf(work_id, request, student=True)
+async def export_student_pdf(work_id: str, request: Request, user: dict[str, Any] = Depends(auth.require_type("student"))) -> Response:
+    return await _export_pdf(work_id, request, student=True, user_id=user["id"])
 
 
-async def _export_pdf(case_id: str, request: Request, *, student: bool) -> Response:
+async def _export_pdf(case_id: str, request: Request, *, student: bool, user_id: str | None = None) -> Response:
     if _export_lock.locked():
         return JSONResponse({"error": "另一份 PDF 正在生成，请稍后重试。"}, status_code=429)
     async with _export_lock:
@@ -154,7 +156,7 @@ async def _export_pdf(case_id: str, request: Request, *, student: bool) -> Respo
         except (ValueError, UnicodeDecodeError):
             return JSONResponse({"error": "导出内容无效，请刷新后重试。"}, status_code=400)
         del body
-        case = await student_store.get(case_id) if student else await case_store.get_case(case_id)
+        case = await student_store.get(case_id, user_id) if student else await case_store.get_case(case_id, user_id)
         if not case:
             return JSONResponse({"error": "案例不存在"}, status_code=404)
         if student and (case["status"] != "ready" or not case.get("report")):

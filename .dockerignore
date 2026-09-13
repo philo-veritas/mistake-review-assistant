@@ -4,6 +4,8 @@
 !start.sh
 !main.py
 !app_logging.py
+!auth.py
+!manage_accounts.py
 !batch_analysis.py
 !batch_store.py
 !case_store.py

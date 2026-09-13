@@ -31,34 +31,36 @@ async def save(work: dict[str, Any]) -> None:
     await asyncio.to_thread(operation)
 
 
-async def create(meta: dict[str, str], image_count: int) -> dict[str, Any]:
+async def create(meta: dict[str, str], image_count: int, user_id: str | None = None) -> dict[str, Any]:
     work = {
         "id": uuid.uuid4().hex, "meta": meta, "image_count": image_count,
         "report": None, "status": "analyzing", "error": "", "created_at": case_store._now(),
+        "user_id": user_id,
     }
     await save(work)
     return work
 
 
-async def get(work_id: str) -> dict[str, Any] | None:
+async def get(work_id: str, user_id: str | None = None) -> dict[str, Any] | None:
     def operation() -> dict[str, Any] | None:
         with closing(_connect()) as conn:
             row = conn.execute("SELECT work_json FROM student_homework WHERE id=?", (work_id,)).fetchone()
-        return json.loads(row[0]) if row else None
+        if not row:
+            return None
+        work = json.loads(row[0])
+        return work if user_id is None or work.get("user_id") == user_id else None
     return await asyncio.to_thread(operation)
 
 
-async def list_work() -> list[dict[str, Any]]:
+async def list_work(user_id: str | None = None) -> list[dict[str, Any]]:
     def operation() -> list[dict[str, Any]]:
         with closing(_connect()) as conn:
-            rows = conn.execute(
-                "SELECT json_remove(work_json, '$.report') AS summary_json, "
-                "json_extract(work_json, '$.report.homework_topic') AS topic "
-                "FROM student_homework ORDER BY created_at DESC, rowid DESC LIMIT 20"
-            ).fetchall()
+            rows = conn.execute("SELECT json_remove(work_json, '$.report') AS summary_json, json_extract(work_json, '$.report.homework_topic') AS topic FROM student_homework ORDER BY created_at DESC, rowid DESC LIMIT 20").fetchall()
         summaries = []
         for row in rows:
             work = json.loads(row["summary_json"])
+            if user_id is not None and work.get("user_id") != user_id:
+                continue
             work["homework_topic"] = row["topic"] or work["meta"].get("homework_topic") or "本次作业"
             summaries.append(work)
         return summaries

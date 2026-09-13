@@ -54,7 +54,7 @@ systemctl list-timers certbot.timer
 certbot renew --cert-name homework.philoveritas.com --dry-run --run-deploy-hooks
 ```
 
-网站通过 Nginx HTTP Basic 使用固定 `teacher` 账号。明文密码仅保存在部署者本地忽略目录 `.deploy/`；服务器只存密码哈希，不写入前端或 Git。模型 API Key 只进入后端进程。
+网站认证由应用自身的教师/学生账号和会话 Cookie 提供。应用认证上线后不再启用 Nginx Basic Auth，避免重复登录。模型 API Key 只进入后端进程。
 
 ## 首次上线验证
 

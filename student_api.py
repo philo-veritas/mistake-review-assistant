@@ -10,10 +10,11 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import student_store
+import auth
 from app_logging import exception_details, log_event
 from batch_analysis import MODEL_SLOTS, _body, _image
 from providers import AnalysisContext, OpenAIAnalysisProvider, ProviderError
@@ -45,8 +46,8 @@ def _lock(work_id: str) -> asyncio.Lock:
     return lock
 
 
-async def _get(work_id: str) -> dict[str, Any]:
-    work = await student_store.get(work_id)
+async def _get(work_id: str, user_id: str | None = None) -> dict[str, Any]:
+    work = await student_store.get(work_id, user_id)
     if work is None:
         raise HTTPException(404, "作业不存在。")
     return work
@@ -144,17 +145,17 @@ async def _process(work: dict[str, Any], images: list[dict[str, str]] | None, lo
 
 
 @router.get("")
-async def list_homework() -> dict[str, Any]:
-    return {"homework": await student_store.list_work()}
+async def list_homework(user: dict[str, Any] = Depends(auth.require_type("student"))) -> dict[str, Any]:
+    return {"homework": await student_store.list_work(user["id"])}
 
 
 @router.get("/{work_id}")
-async def get_homework(work_id: str) -> dict[str, Any]:
-    return await _get(work_id)
+async def get_homework(work_id: str, user: dict[str, Any] = Depends(auth.require_type("student"))) -> dict[str, Any]:
+    return await _get(work_id, user["id"])
 
 
 @router.post("", status_code=202)
-async def analyze_homework(request: Request, background: BackgroundTasks) -> dict[str, Any]:
+async def analyze_homework(request: Request, background: BackgroundTasks, user: dict[str, Any] = Depends(auth.require_type("student"))) -> dict[str, Any]:
     data = await _body(request)
     try:
         meta = StudentMetadata.model_validate(data.get("meta", {})).model_dump()
@@ -171,7 +172,7 @@ async def analyze_homework(request: Request, background: BackgroundTasks) -> dic
         lock = _lock(retry_id)
         await lock.acquire()
         try:
-            work = await _get(retry_id)
+            work = await _get(retry_id, user["id"])
             if work["status"] != "failed":
                 raise HTTPException(409, "仅分析失败的作业可以重新分析。")
             work.update(meta=meta, image_count=len(images), status="analyzing", error="")
@@ -180,7 +181,7 @@ async def analyze_homework(request: Request, background: BackgroundTasks) -> dic
             lock.release()
             raise
     else:
-        work = await student_store.create(meta, len(images))
+        work = await student_store.create(meta, len(images), user["id"])
         lock = _lock(work["id"])
         await lock.acquire()
     background.add_task(_process, work, images, lock)
@@ -189,11 +190,11 @@ async def analyze_homework(request: Request, background: BackgroundTasks) -> dic
 
 
 @router.post("/{work_id}/retry-illustrations", status_code=202)
-async def retry_illustrations(work_id: str, background: BackgroundTasks) -> dict[str, Any]:
+async def retry_illustrations(work_id: str, background: BackgroundTasks, user: dict[str, Any] = Depends(auth.require_type("student"))) -> dict[str, Any]:
     lock = _lock(work_id)
     await lock.acquire()
     try:
-        work = await _get(work_id)
+        work = await _get(work_id, user["id"])
         if work["status"] != "illustration_failed":
             raise HTTPException(409, "当前作业没有需要重试的配图。")
         work.update(status="illustrating", error="")

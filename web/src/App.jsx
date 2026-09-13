@@ -7,12 +7,14 @@ import {
   Download,
   Eye,
   ImagePlus,
+  House,
   LoaderCircle,
   Plus,
   RefreshCw,
   Trash2,
   Upload,
   X,
+  LogOut,
 } from "lucide-react";
 import UploadDialog from "./UploadDialog.jsx";
 import { mathMarkup } from "./math.js";
@@ -25,7 +27,7 @@ const STATUS_LABELS = {
   exported: "已导出",
 };
 
-function App() {
+function App({ currentUser, onLogout }) {
   const [cases, setCases] = useState([]);
   const [activeCase, setActiveCase] = useState(null);
   const [tier, setTier] = useState("A");
@@ -383,7 +385,9 @@ function App() {
           </div>
         </div>
         <div className="top-actions">
-          <a className="top-action workspace-link" href="/student"><BookOpenCheck size={14} />学生端</a>
+          <span className="account-name">{currentUser?.username}</span>
+          <button className="top-action" onClick={onLogout}><LogOut size={14} />退出</button>
+          <a className="top-action workspace-link" href="/"><House size={14} />首页</a>
           <span className="live-badge">
             {activeCase?.source_mode === "live"
               ? "实时分析"

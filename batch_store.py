@@ -46,11 +46,12 @@ async def save(job: dict[str, Any]) -> None:
     await _commit(operation)
 
 
-async def create(meta: dict[str, str], names: list[str]) -> dict[str, Any]:
+async def create(meta: dict[str, str], names: list[str], user_id: str | None = None) -> dict[str, Any]:
     job = {
         "id": uuid.uuid4().hex,
         "created_at": case_store._now(),
         "meta": meta,
+        "user_id": user_id,
         "status": "waiting_template",
         "template": None,
         "case_id": None,
@@ -64,11 +65,14 @@ async def create(meta: dict[str, str], names: list[str]) -> dict[str, Any]:
     return job
 
 
-async def get(job_id: str) -> dict[str, Any] | None:
+async def get(job_id: str, user_id: str | None = None) -> dict[str, Any] | None:
     def operation() -> dict[str, Any] | None:
         with closing(_connect()) as conn:
             row = conn.execute("SELECT job_json FROM analysis_batches WHERE id=?", (job_id,)).fetchone()
-        return json.loads(row[0]) if row else None
+        if not row:
+            return None
+        job = json.loads(row[0])
+        return job if user_id is None or job.get("user_id") == user_id else None
     return await asyncio.to_thread(operation)
 
 
@@ -101,10 +105,10 @@ async def complete(job: dict[str, Any], report: dict[str, Any]) -> dict[str, Any
             meta = job["meta"]
             conn.execute(
                 "INSERT OR IGNORE INTO analysis_cases "
-                "(id,class_name,subject,grade,homework_topic,source_mode,report_json,status,created_at) "
-                "VALUES (?,?,?,?,?,'live',?,'reviewing',?)",
+                "(id,class_name,subject,grade,homework_topic,source_mode,report_json,status,created_at,user_id) "
+                "VALUES (?,?,?,?,?,'live',?,'reviewing',?,?)",
                 (case_id, meta["class_name"], meta["subject"], meta["grade"],
-                 meta["homework_topic"], json.dumps(report, ensure_ascii=False), case_store._now()),
+                 meta["homework_topic"], json.dumps(report, ensure_ascii=False), case_store._now(), job.get("user_id")),
             )
             _write(conn, completed)
     await _commit(operation)

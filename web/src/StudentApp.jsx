@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, BookOpenCheck, Check, Download, FileImage, Image, LoaderCircle, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
+import { BookOpenCheck, Check, Download, FileImage, House, Image, LoaderCircle, Plus, RefreshCw, Trash2, Upload, LogOut } from "lucide-react";
 import { compressedDataUrl } from "./imageCompression.js";
 import { mathMarkup } from "./math.js";
 import { TIERS, optionLabel, downloadReport } from "./worksheetExport.js";
@@ -51,7 +51,7 @@ function Practice({ report, tier, onTier }) {
   </section>;
 }
 
-export default function StudentApp() {
+export default function StudentApp({ currentUser, onLogout }) {
   useEffect(() => { document.title = "学生作业本 · 错题分层作业"; }, []);
   const [activeId, setActiveId] = useState(() => new URLSearchParams(location.search).get("id"));
   const [work, setWork] = useState(null);
@@ -190,7 +190,7 @@ export default function StudentApp() {
 
   const illustrated = report ? Object.values(report.layered_homework).flatMap((layer) => layer.questions).filter((q) => q.illustration_required) : [];
   return <div className="student-shell">
-    <header className="student-topbar"><a className="brand student-brand" href="/student"><span className="brand-mark"><BookOpenCheck size={22} /></span><span><strong>错题分层作业</strong><small>学生作业本</small></span></a><a className="student-teacher-link" href="/"><ArrowLeft size={15} />教师工作台</a></header>
+    <header className="student-topbar"><a className="brand student-brand" href="/student"><span className="brand-mark"><BookOpenCheck size={22} /></span><span><strong>错题分层作业</strong><small>学生作业本</small></span></a><div className="student-top-actions"><span className="account-name">{currentUser?.username}</span><button className="student-teacher-link" onClick={onLogout}><LogOut size={15} />退出</button><a className="student-teacher-link" href="/"><House size={15} />返回首页</a></div></header>
     <div className="student-layout">
       <main className="student-main">
         <div className="student-page-heading"><div><span className="student-eyebrow">{report ? `${report.class_info.grade} · ${report.class_info.subject}` : "单次作业"}</span><h1>{report?.homework_topic || "我的作业"}</h1></div>{activeId && <button className="secondary" disabled={busy || exporting !== null} onClick={() => navigate(null)}><Plus size={16} />新作业</button>}</div>

@@ -26,7 +26,7 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
-from fastapi import FastAPI, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from providers import AnalysisContext, OpenAIAnalysisProvider, ProviderError
@@ -34,6 +34,7 @@ from providers.teacher_report import normalize_teacher_report
 import case_store
 import batch_store
 import student_store
+import auth
 from batch_analysis import router as batch_router
 from student_api import router as student_router
 from pdf_export import router as pdf_router
@@ -87,6 +88,37 @@ app.mount(
 )
 
 
+@app.post("/api/auth/login")
+async def login(request: Request) -> Response:
+    try:
+        body = await request.json()
+        username, password = body.get("username"), body.get("password")
+        if not isinstance(username, str) or not isinstance(password, str):
+            raise ValueError
+    except Exception:
+        return JSONResponse({"error": "请输入用户名和密码。"}, status_code=400)
+    key = f"{request.client.host if request.client else 'unknown'}:{username.strip().lower()}"
+    result = await auth.login(username, password, key)
+    if result is None:
+        return JSONResponse({"error": "用户名或密码错误，或账号已禁用。"}, status_code=401)
+    token, user = result
+    response = JSONResponse({"user": user})
+    auth.set_session_cookie(response, token, secure=auth.COOKIE_SECURE and auth.request_is_secure(request))
+    return response
+
+
+@app.get("/api/auth/me")
+async def auth_me(user: dict[str, Any] = Depends(auth.current_user)) -> dict[str, Any]:
+    return {"user": user}
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(request: Request) -> Response:
+    response = JSONResponse({"ok": True})
+    await auth.logout(request, response)
+    return response
+
+
 def _openai_provider() -> OpenAIAnalysisProvider:
     return OpenAIAnalysisProvider()
 
@@ -125,6 +157,7 @@ async def _analyze_images(
 
 # ---------- 基础页面 ----------
 @app.get("/")
+@app.get("/teacher")
 @app.get("/student")
 async def index() -> Response:
     """Serve the React production build without caching its asset manifest."""
@@ -148,12 +181,12 @@ async def healthz() -> dict[str, str]:
 
 
 @app.post("/api/cases/demo")
-async def create_demo_case() -> Response:
-    return JSONResponse(await case_store.create_demo_case(), status_code=201)
+async def create_demo_case(user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> Response:
+    return JSONResponse(await case_store.create_demo_case(user["id"]), status_code=201)
 
 
 @app.post("/api/cases/analyze")
-async def analyze_case(request: Request) -> Response:
+async def analyze_case(request: Request, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> Response:
     # Bound the request while reading, before JSON/base64 expands it in memory.
     raw_body = bytearray()
     async for chunk in request.stream():
@@ -211,19 +244,19 @@ async def analyze_case(request: Request) -> Response:
     except Exception:
         data, err = None, "analysis service unavailable"
     if err:
-        return await _analysis_fallback_or_error(meta, len(images))
+        return await _analysis_fallback_or_error(meta, len(images), user_id=user["id"])
     try:
         report = normalize_teacher_report(
             (data or {}).get("final_report") or data, AnalysisContext(**meta), len(images)
         )
     except ProviderError:
-        return await _analysis_fallback_or_error(meta, len(images))
+        return await _analysis_fallback_or_error(meta, len(images), user_id=user["id"])
     meta["homework_topic"] = report["class_info"]["homework_topic"]
-    case = await case_store.create_case(report, meta)
+    case = await case_store.create_case(report, meta, user_id=user["id"])
     return JSONResponse(case, status_code=201)
 
 
-async def _analysis_fallback_or_error(meta: dict[str, str], image_count: int) -> Response:
+async def _analysis_fallback_or_error(meta: dict[str, str], image_count: int, *, user_id: str | None = None) -> Response:
     """Return a labelled local demo case when the live provider is unavailable.
 
     Request validation happens before this helper, so malformed or oversized
@@ -238,7 +271,7 @@ async def _analysis_fallback_or_error(meta: dict[str, str], image_count: int) ->
         report = normalize_teacher_report(
             case_store._demo_report(), AnalysisContext(**meta), image_count
         )
-        case = await case_store.create_case(report, meta, source_mode="demo_fallback")
+        case = await case_store.create_case(report, meta, source_mode="demo_fallback", user_id=user_id)
     except Exception:
         return JSONResponse({"error": "分析服务暂时不可用，请稍后重试。"}, status_code=502)
     case["fallback"] = True
@@ -247,27 +280,27 @@ async def _analysis_fallback_or_error(meta: dict[str, str], image_count: int) ->
 
 
 @app.get("/api/cases")
-async def list_analysis_cases() -> Response:
-    return JSONResponse({"cases": await case_store.list_cases()})
+async def list_analysis_cases(user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> Response:
+    return JSONResponse({"cases": await case_store.list_cases(user["id"])})
 
 
 @app.get("/api/cases/{case_id}")
-async def get_analysis_case(case_id: str) -> Response:
-    case = await case_store.get_case(case_id)
+async def get_analysis_case(case_id: str, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> Response:
+    case = await case_store.get_case(case_id, user["id"])
     if not case:
         return JSONResponse({"error": "案例不存在"}, status_code=404)
     return JSONResponse(case)
 
 
 @app.patch("/api/cases/{case_id}")
-async def update_analysis_case(case_id: str, request: Request) -> Response:
+async def update_analysis_case(case_id: str, request: Request, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> Response:
     try:
         body = await request.json()
         report = body.get("report") if isinstance(body, dict) else None
         status = body.get("status", "reviewing") if isinstance(body, dict) else "reviewing"
         if not isinstance(report, dict) or not report:
             raise ValueError("report must be an object")
-        case = await case_store.update_case(case_id, report, status)
+        case = await case_store.update_case(case_id, report, status, user["id"])
     except (ValueError, TypeError):
         return JSONResponse({"error": "请求数据无效"}, status_code=400)
     if not case:
@@ -276,11 +309,11 @@ async def update_analysis_case(case_id: str, request: Request) -> Response:
 
 
 @app.post("/api/cases/{case_id}/questions/{tier}/{question_index}/illustration")
-async def generate_question_illustration(case_id: str, tier: str, question_index: int, request: Request) -> Response:
+async def generate_question_illustration(case_id: str, tier: str, question_index: int, request: Request, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> Response:
     """Generate and persist an optional illustration for one reviewed question."""
     if tier not in {"A", "B", "C"} or question_index < 0:
         return JSONResponse({"error": "题目位置无效"}, status_code=400)
-    case = await case_store.get_case(case_id)
+    case = await case_store.get_case(case_id, user["id"])
     if not case:
         return JSONResponse({"error": "案例不存在"}, status_code=404)
     report = case.get("report") if isinstance(case.get("report"), dict) else {}
@@ -314,7 +347,7 @@ async def generate_question_illustration(case_id: str, tier: str, question_index
     except ProviderError:
         return JSONResponse({"error": "图片生成暂时不可用，请稍后重试。"}, status_code=502)
     saved = await case_store.attach_question_illustration(
-        case_id, tier, question_index, image_url
+        case_id, tier, question_index, image_url, user["id"]
     )
     if not saved:
         return JSONResponse({"error": "案例不存在"}, status_code=404)
@@ -330,10 +363,10 @@ def _is_safe_image_url(value: str) -> bool:
 
 
 @app.delete("/api/cases/{case_id}/questions/{tier}/{question_index}/illustration")
-async def remove_question_illustration(case_id: str, tier: str, question_index: int) -> Response:
+async def remove_question_illustration(case_id: str, tier: str, question_index: int, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> Response:
     if tier not in {"A", "B", "C"} or question_index < 0:
         return JSONResponse({"error": "题目位置无效"}, status_code=400)
-    saved = await case_store.attach_question_illustration(case_id, tier, question_index, None)
+    saved = await case_store.attach_question_illustration(case_id, tier, question_index, None, user["id"])
     if not saved:
         return JSONResponse({"error": "案例或题目不存在"}, status_code=404)
     return JSONResponse({"case": saved, "notice": "情境插图已移除"})
@@ -831,7 +864,7 @@ async def _call_workflow(
 
 # ---------- 主入口 ----------
 @app.post("/api/run")
-async def api_run(request: Request) -> Response:
+async def api_run(request: Request, user: dict[str, Any] = Depends(auth.current_user)) -> Response:
     """智能路由：有图走图片分析工作流，无图走对话流。"""
     try:
         body = await request.json()
@@ -866,6 +899,8 @@ async def api_run(request: Request) -> Response:
             )
 
         if role == "teacher":
+            if user["account_type"] != "teacher":
+                return JSONResponse({"error": "当前账号无权使用教师分析。"}, status_code=403)
             data, err = await _analyze_images(role, file_objs, meta, user_note)
             if err:
                 if DEMO_FALLBACK_ENABLED:
@@ -888,6 +923,8 @@ async def api_run(request: Request) -> Response:
                 content = _format_teacher_report(data or {}, image_count=len(file_objs))
             return JSONResponse({"messages": [{"type": "ai", "content": content}]}, status_code=200)
         else:
+            if user["account_type"] != "student":
+                return JSONResponse({"error": "当前账号无权使用学生分析。"}, status_code=403)
             data, err = await _analyze_images(role, file_objs, meta, user_note)
             if err:
                 content = err
@@ -905,6 +942,7 @@ async def api_run(request: Request) -> Response:
                         if fields.get("question_stem"):
                             fields["question_stem"] = _clean_stem(fields["question_stem"])
                         record = {
+                            "user_id": user["id"],
                             "class_name": class_name,
                             "student_name": student_name,
                             "subject": fields.get("subject") or meta.get("subject") or DEFAULT_SUBJECT,
@@ -971,7 +1009,7 @@ async def api_run(request: Request) -> Response:
 
 # ---------- 班级错题板（教师端）----------
 @app.get("/api/class-board")
-async def class_board(request: Request) -> Response:
+async def class_board(request: Request, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> Response:
     """
     教师端「班级错题板」数据：按班级 + 学科聚合学生错题。
     查询参数：class_name（必填，需与学生端填写的班级一致）、subject（学科，与学生端一致才同步）
@@ -986,7 +1024,7 @@ async def class_board(request: Request) -> Response:
     try:
         import db as _db
 
-        result = await _db.fetch_class_board(class_name, subject)
+        result = await _db.fetch_class_board(class_name, subject, user_id=user["id"])
     except Exception as exc:  # noqa: BLE001
         return JSONResponse(
             {"empty": True, "reason": f"错题板数据读取失败：{exc}"}, status_code=200
@@ -995,7 +1033,7 @@ async def class_board(request: Request) -> Response:
 
 
 @app.get("/api/student-questions")
-async def student_questions(request: Request) -> Response:
+async def student_questions(request: Request, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> Response:
     """
     某班级某学生（+学科）的全部错题完整报告（教师端点击学生姓名查看）。
     查询参数：class_name、student_name（均必填）、subject（学科，可选）
@@ -1011,7 +1049,7 @@ async def student_questions(request: Request) -> Response:
     try:
         import db as _db
 
-        result = await _db.fetch_student_questions(class_name, student_name, subject)
+        result = await _db.fetch_student_questions(class_name, student_name, subject, user_id=user["id"])
     except Exception as exc:  # noqa: BLE001
         return JSONResponse(
             {"empty": True, "reason": f"学生错题报告读取失败：{exc}"}, status_code=200
