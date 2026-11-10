@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import batch_store
 import auth
+import ai_usage
 from app_logging import exception_details, log_event
 from providers import AnalysisContext, OpenAIAnalysisProvider
 from providers.protocol import ProviderConfigurationError, ProviderError, ProviderResponseError
@@ -197,7 +198,8 @@ async def analyze_batch(job_id: str, request: Request, user: dict[str, Any] = De
             if not job["template"]:
                 stage = "template"
                 async with MODEL_SLOTS:
-                    template = await provider.build_homework_template(images[0], context)
+                    with ai_usage.scope(task_type="teacher_batch", task_id=job_id):
+                        template = await provider.build_homework_template(images[0], context)
                 job["template"] = template
                 log_event(logging.INFO, "batch.template_ready", job_id=job_id,
                           question_count=len(template["questions"]))
@@ -207,7 +209,8 @@ async def analyze_batch(job_id: str, request: Request, user: dict[str, Any] = De
                 await batch_store.save(job)
             stage = "grading"
             async with MODEL_SLOTS:
-                results = await provider.grade_homework_batch(images, job["template"], context)
+                with ai_usage.scope(task_type="teacher_batch", task_id=job_id):
+                    results = await provider.grade_homework_batch(images, job["template"], context)
             stage = "apply_results"
             for result in results:
                 items[result["id"]].update(result)
@@ -275,7 +278,8 @@ async def finalize_job(job_id: str, user: dict[str, Any] = Depends(auth.require_
             aggregate = aggregate_results(job["template"], job["items"])
             stage = "report"
             async with MODEL_SLOTS:
-                report = await _provider().generate_batch_report(job["template"], aggregate, AnalysisContext(**job["meta"]))
+                with ai_usage.scope(task_type="teacher_batch", task_id=job_id):
+                    report = await _provider().generate_batch_report(job["template"], aggregate, AnalysisContext(**job["meta"]))
             report["batch_job_id"] = job["id"]
             stage = "save_report"
             job = await batch_store.complete(job, report)

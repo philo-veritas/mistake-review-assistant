@@ -144,6 +144,24 @@
 .admin-toast { position: fixed; z-index: 10; left: 50%; bottom: 24px; transform: translateX(-50%); background: #202c35; color: white; border-radius: 6px; padding: 12px 20px; max-width: calc(100% - 32px); font-size: 14px; box-shadow: 0 8px 24px rgba(24, 35, 45, .15); }
 .admin-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .admin-shell .admin-menu-toggle { display: none; }
+.admin-ai-section { margin-top: 30px; }
+.admin-ai-metrics { grid-template-columns: 1fr 1.1fr .8fr 1.7fr; }
+.admin-ai-metrics p { font-size: 12px; line-height: 1.8; color: var(--admin-muted); margin: 10px 0 0; }
+.admin-ai-metrics dd { overflow-wrap: anywhere; }
+.admin-ai-metrics dd .admin-ai-cost, .admin-ai-metrics dd > .admin-muted { font-size: 20px; line-height: 1.7; }
+.admin-ai-cost { font-variant-numeric: tabular-nums; }
+.admin-ai-table th:first-child { width: 23%; }
+.admin-ai-table td small { display: block; color: var(--admin-muted); font-size: 11px; margin-top: 5px; }
+.admin-ai-views, .admin-ai-account-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.admin-ai-gap { display: block; }
+.admin-ai-expanded td { background: #f7f9fc; font-size: 13px; }
+.admin-ai-expanded dl { margin: 0; }
+.admin-ai-expanded dl > div { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 16px; margin: 12px 0; }
+.admin-ai-expanded dt { color: var(--admin-muted); }
+.admin-ai-expanded dd { margin: 0; overflow-wrap: anywhere; }
+.admin-ai-method { margin-top: 24px; color: var(--admin-muted); line-height: 1.8; font-size: 13px; }
+.admin-ai-method summary { cursor: pointer; color: var(--blue); }
+.admin-ai-method p { max-width: 80ch; }
 @media (max-width: 1100px) {
   .admin-shell { grid-template-columns: 185px minmax(0, 1fr); }
   .admin-main { padding: 24px; }
@@ -151,6 +169,8 @@
   .admin-account-totals { gap: 24px; }
   .admin-metrics { gap: 12px; }
   .admin-metrics > div + div { padding-left: 12px; }
+  .admin-ai-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .admin-ai-metrics > div { padding: 0; border: 0; }
 }
 @media (max-width: 767px) {
   .admin-shell { display: block; }
@@ -164,6 +184,7 @@
   .admin-shell .admin-menu-toggle { display: inline-flex; }
   .admin-sidebar { display: none; padding: 12px 16px; }
   .admin-sidebar.open { display: flex; gap: 12px; }
+  .admin-sidebar.open { flex-wrap: wrap; }
   .admin-sidebar a { flex: 1; padding: 10px; margin: 0; font-size: 13px; }
   .admin-main { padding: 24px 16px; }
   .admin-heading { gap: 14px; margin-bottom: 22px; flex-wrap: wrap; }
@@ -204,4 +225,12 @@
   .admin-dialog[open] { display: flex; flex-direction: column; }
   .admin-dialog form { display: flex; flex-direction: column; flex: 1; min-height: 0; }
   .admin-dialog-body { flex: 1; overflow: auto; padding: 4px; margin: 0 -4px; }
+  .admin-ai-table, .admin-ai-table tbody { display: block; }
+  .admin-ai-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .admin-ai-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 18px; border-bottom: 1px solid var(--line); }
+  .admin-ai-table td { display: block; padding: 0; border: 0; font-size: 13px; }
+  .admin-ai-table td:first-child { grid-column: 1 / -1; }
+  .admin-ai-table td::before { content: attr(data-label); display: block; font-size: 11px; color: var(--admin-muted); margin-bottom: 5px; }
+  .admin-ai-table .admin-ai-expanded { display: block; }
+  .admin-ai-expanded dl > div { grid-template-columns: 76px minmax(0, 1fr); gap: 8px; }
 }

@@ -35,6 +35,7 @@ import case_store
 import batch_store
 import student_store
 import auth
+import ai_usage
 from batch_analysis import router as batch_router
 from student_api import router as student_router
 from admin_api import router as admin_router
@@ -72,6 +73,7 @@ DEMO_FALLBACK_ENABLED = os.getenv("DEMO_FALLBACK_ENABLED", "1").strip().lower() 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     configure_logging()
+    await asyncio.to_thread(ai_usage.initialize)
     await batch_store.recover_interrupted()
     await student_store.recover_interrupted()
     log_event(logging.INFO, "application.started")
@@ -165,6 +167,7 @@ async def _analyze_images(
 @app.get("/admin/accounts")
 @app.get("/admin/accounts/{account_id}")
 @app.get("/admin/usage")
+@app.get("/admin/ai-usage")
 async def index() -> Response:
     """Serve the React production build without caching its asset manifest."""
     production_index = WEB_DIST / "index.html"
@@ -344,7 +347,8 @@ async def generate_question_illustration(case_id: str, tier: str, question_index
         return JSONResponse({"error": "图片描述不能超过 1200 字"}, status_code=400)
     try:
         provider = _openai_provider()
-        result = await provider.generate_image(prompt.strip(), size="1024x1024", quality="low")
+        with ai_usage.scope(task_type="teacher_illustration", task_id=case_id):
+            result = await provider.generate_image(prompt.strip(), size="1024x1024", quality="low")
         image_url = result.get("url")
         if not isinstance(image_url, str) and isinstance(result.get("b64_json"), str):
             image_url = "data:image/png;base64," + result["b64_json"]

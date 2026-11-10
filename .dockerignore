@@ -13,6 +13,10 @@
 !pdf_export.py
 !student_api.py
 !student_store.py
+!admin_api.py
+!admin_store.py
+!ai_usage.py
+!ai_usage_store.py
 !providers/
 !providers/**
 providers/**/__pycache__/

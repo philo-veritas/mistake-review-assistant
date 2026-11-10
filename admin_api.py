@@ -11,6 +11,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 import admin_store
+import ai_usage_store
 import auth
 
 require_admin = auth.require_type("admin")
@@ -124,3 +125,14 @@ async def reset_password(account_id: str, request: Request,
 async def usage(dates: dict[str, str] = Depends(period),
                 account_type: Literal["teacher", "student"] | None = None) -> dict[str, Any]:
     return await _call(admin_store.usage, dates, account_type)
+
+
+@router.get("/ai-usage")
+@router.get("/ai-usage/requests")
+async def ai_usage(request: Request, dates: dict[str, str] = Depends(period),
+                   account_id: str | None = Query(None, max_length=64),
+                   account_type: Literal["teacher", "student"] | None = None,
+                   kind: Literal["analysis", "image"] | None = None,
+                   page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=100)) -> dict[str, Any]:
+    return await _call(ai_usage_store.query, dates, account_id=account_id, account_type=account_type,
+                       kind=kind, page=page, page_size=page_size, requests=request.url.path.endswith("/requests"))

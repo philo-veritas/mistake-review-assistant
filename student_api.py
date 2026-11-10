@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 import student_store
 import auth
+import ai_usage
 from app_logging import exception_details, log_event
 from batch_analysis import MODEL_SLOTS, _body, _image
 from providers import AnalysisContext, OpenAIAnalysisProvider, ProviderError
@@ -97,7 +98,8 @@ async def _illustrate(work: dict[str, Any], provider: OpenAIAnalysisProvider) ->
             )
             try:
                 async with MODEL_SLOTS:
-                    result = await provider.generate_image(prompt, size="1024x1024", quality="low")
+                    with ai_usage.scope(account_id=work.get("user_id"), account_type="student", task_type="student_homework", task_id=work["id"]):
+                        result = await provider.generate_image(prompt, size="1024x1024", quality="low")
                 question["illustration_url"] = await _image_url(result)
                 question["illustration_status"] = "ready"
             except ProviderError as exc:
@@ -116,7 +118,8 @@ async def _process(work: dict[str, Any], images: list[dict[str, str]] | None, lo
         provider = _provider()
         if images is not None:
             async with MODEL_SLOTS:
-                report = await provider.analyze_student_homework(images, AnalysisContext(**work["meta"]))
+                with ai_usage.scope(account_id=work.get("user_id"), account_type="student", task_type="student_homework", task_id=work["id"]):
+                    report = await provider.analyze_student_homework(images, AnalysisContext(**work["meta"]))
             # Release original image data before potentially slow image generation.
             images.clear()
             work["report"] = report

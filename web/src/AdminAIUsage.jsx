@@ -1,0 +1,53 @@
+import React, { useState } from "react";
+import { RefreshCw } from "lucide-react";
+import { useAdminResource } from "./adminApi.js";
+import { DateFilters, ErrorState, Loading, Pagination, dateText, paramsUrl } from "./adminUi.jsx";
+
+const PROVIDERS = { deepseek: "DeepSeek 官网", tuzi: "TuZi", volcengine: "火山方舟", compatible: "兼容渠道" };
+const STATES = { pending: "进行中", succeeded: "响应成功", failed: "调用失败", cancelled: "已取消", interrupted: "中断未结" };
+const PURPOSES = { "homework template": "提取模板", "homework grading": "批改作业", "batch report": "分层报告", "student homework": "学生分析", illustration: "生成插图", "teacher analysis": "兼容教师分析", "student analysis": "兼容学生分析" };
+const TASKS = { teacher_batch: "教师批次", student_homework: "学生作业", teacher_illustration: "教师插图", legacy: "兼容入口" };
+const count = (value) => value == null ? "未返回" : value.toLocaleString("zh-CN");
+const money = (value) => new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 4, maximumFractionDigits: 6 }).format(value / 1e9);
+function Cost({ row }) {
+  if (row.cost_min_nano == null) return <span className="admin-muted">未估算</span>;
+  return <span className="admin-ai-cost">¥{money(row.cost_min_nano)}{row.cost_min_nano !== row.cost_max_nano && <>～{money(row.cost_max_nano)}</>}</span>;
+}
+function Coverage({ row }) { return row.unpriced_calls > 0 ? <small className="admin-ai-gap">另有 {count(row.unpriced_calls)} 次未估算</small> : null; }
+
+function RequestTable({ rows }) {
+  const [expanded, setExpanded] = useState(null);
+  return <table className="admin-table admin-ai-table"><thead><tr><th>时间／账号</th><th>模型／用途</th><th>结果</th><th>输入／输出 Token</th><th>估算费用</th><th>追踪</th></tr></thead><tbody>{rows.map((row) => <React.Fragment key={row.id}>
+    <tr><td data-label="时间／账号">{dateText(row.started_at)}<small>{row.username || "未归属"}</small></td><td data-label="模型／用途"><span>{row.model}</span><small>{PROVIDERS[row.provider]} · {PURPOSES[row.purpose] || row.purpose}</small></td><td data-label="结果"><span className={`admin-badge ${row.status === "succeeded" ? "success" : row.status === "pending" ? "muted" : "warning"}`}>{STATES[row.status]}</span><small>{row.attempt > 1 ? "自动重试／兜底" : "首次尝试"}</small></td><td data-label="输入／输出 Token">{count(row.input_tokens)} / {count(row.output_tokens)}{row.kind === "image" && <small>生成图片：{count(row.image_count)} 张</small>}</td><td data-label="估算费用"><Cost row={row} />{row.price_status === "unpriced" && <small>渠道／型号未定价</small>}{row.price_status === "missing_usage" && <small>计量数据不足</small>}</td><td data-label="追踪"><button className="admin-link" aria-expanded={expanded === row.id} onClick={() => setExpanded(expanded === row.id ? null : row.id)}>{expanded === row.id ? "收起" : "详情"}</button></td></tr>
+    {expanded === row.id && <tr className="admin-ai-expanded"><td colSpan={6}><dl><div><dt>业务归属</dt><dd>{TASKS[row.task_type] || row.task_type} · {row.task_id || "无任务编号"}</dd></div><div><dt>调用编号</dt><dd>{row.call_id} · 第 {row.attempt} 次尝试</dd></div><div><dt>耗时／响应</dt><dd>{row.elapsed_ms == null ? "等待结束" : `${row.elapsed_ms} ms`} · HTTP {row.http_status || "未收到"}{row.error_code && ` · ${row.error_code}`}</dd></div><div><dt>缓存命中</dt><dd>{count(row.cached_tokens)} Token（包含在输入中）</dd></div><div><dt>价格版本</dt><dd>{row.price_version || "未定价"}{row.price && <> · <a href={row.price.source} target="_blank" rel="noreferrer">公开价格来源</a><br />{row.kind === "analysis" ? `每百万 Token：缓存 ${row.price.input_cached_per_million.join("～")} 元；未命中 ${row.price.input_per_million.join("～")} 元；输出 ${row.price.output_per_million.join("～")} 元。` : `每张输出图片 ${row.price.per_image} 元。`}</>}</dd></div></dl></td></tr>}
+  </React.Fragment>)}</tbody></table>;
+}
+
+export default function AdminAIUsage({ query, dates, setQuery, revision, refresh, onAuthExpired }) {
+  const accountId = query.get("account_id");
+  const requestsView = query.get("view") === "requests";
+  const page = Number(query.get("page") || 1), pageSize = Number(query.get("page_size") || 20);
+  const filters = { ...dates, account_id: accountId, account_type: query.get("account_type"), kind: query.get("kind") };
+  const state = useAdminResource(paramsUrl("/api/admin/ai-usage", { ...filters, page: requestsView ? 1 : page, page_size: pageSize }), revision, onAuthExpired);
+  const requests = useAdminResource(requestsView ? paramsUrl("/api/admin/ai-usage/requests", { ...filters, page, page_size: pageSize }) : null, revision, onAuthExpired);
+  const account = useAdminResource(accountId ? paramsUrl(`/api/admin/accounts/${accountId}`, dates) : null, revision, onAuthExpired);
+  const data = state.data;
+  const summary = data?.summary;
+  const list = requestsView ? requests : state;
+  const rows = list.data?.[requestsView ? "requests" : "accounts"] || [];
+  return <>
+    <div className="admin-heading"><div><h1>AI 消耗</h1><p>按模型请求查看账号用量、重试与估算费用。</p></div><button className="secondary" onClick={refresh}><RefreshCw size={16} />刷新</button></div>
+    <div className="admin-filter-row"><label><span className="admin-sr">账号类型</span><select value={query.get("account_type") || ""} onChange={(event) => setQuery({ account_type: event.target.value, account_id: "" })}><option value="">全部账号类型</option><option value="teacher">教师</option><option value="student">学生</option></select></label><label><span className="admin-sr">调用类型</span><select value={query.get("kind") || ""} onChange={(event) => setQuery({ kind: event.target.value })}><option value="">全部调用</option><option value="analysis">作业分析</option><option value="image">生成插图</option></select></label>{accountId && <span className="admin-ai-account-filter">账号：{account.data?.account.username || (account.error ? "读取失败" : "正在读取…")}<button className="admin-link" onClick={() => setQuery({ account_id: "" })}>清除筛选</button></span>}</div>
+    <DateFilters {...dates} setQuery={setQuery} />
+    {state.loading ? <Loading /> : state.error ? <ErrorState message={state.error} retry={refresh} /> : <>
+      <dl className="admin-metrics admin-ai-metrics"><div><dt>模型请求</dt><dd>{count(summary.calls)}<small>次</small></dd><p>自动重试／兜底 {count(summary.retries)} 次 · 失败／中断 {count(summary.failed)} 次{summary.pending > 0 && ` · 进行中 ${count(summary.pending)} 次`}</p></div><div><dt>已记录 Token</dt><dd>{count(summary.total_tokens)}</dd><p>输入 {count(summary.input_tokens)} · 输出 {count(summary.output_tokens)}{summary.missing_tokens > 0 && <><br />{count(summary.missing_tokens)} 次分析缺少完整 Token</>}</p></div><div><dt>生成图片</dt><dd>{count(summary.image_count)}<small>张</small></dd><p>生图请求 {count(summary.image_calls)} 次{summary.missing_images > 0 && <><br />{count(summary.missing_images)} 次未返回张数</>}</p></div><div><dt>已覆盖调用的估算费用</dt><dd><Cost row={summary} /></dd><p>已估算 {count(summary.priced_calls)} / {count(summary.calls)} 次<Coverage row={summary} /></p></div></dl>
+      <p className="admin-notice">记录始于 {dateText(data.tracking_started_at)}；此前历史用量未回填。按请求发起时间统计，重试与兜底分别计次。{data.unassigned_calls > 0 && `当前范围含 ${data.unassigned_calls} 次未归属调用。`}</p>
+      <section className="admin-ai-section"><h2>模型用量</h2><div className="admin-table-surface"><table className="admin-table admin-ai-table"><thead><tr><th>渠道／模型</th><th>请求次数</th><th>输入／输出 Token</th><th>生成图片</th><th>估算费用</th></tr></thead><tbody>{data.models.map((row) => <tr key={`${row.provider}:${row.model}:${row.kind}`}><td data-label="渠道／模型">{row.model}<small>{PROVIDERS[row.provider]}</small></td><td data-label="请求次数">{count(row.calls)}<small>失败／中断 {count(row.failed)}</small></td><td data-label="输入／输出 Token">{count(row.input_tokens)} / {count(row.output_tokens)}{row.missing_tokens > 0 && <small>{row.missing_tokens} 次未完整返回</small>}</td><td data-label="生成图片">{row.kind === "image" ? count(row.image_count) : "—"}{row.missing_images > 0 && <small>{row.missing_images} 次未返回张数</small>}</td><td data-label="估算费用"><Cost row={row} /><Coverage row={row} /></td></tr>)}</tbody></table>{!data.models.length && <div className="admin-empty"><p>此时间范围内还没有记录到 AI 调用。</p><p className="admin-muted">账号发起作业分析或生成插图后，用量会出现在这里。</p></div>}</div></section>
+      <section className="admin-ai-section"><div className="admin-section-heading"><div className="admin-ai-views" role="group" aria-label="用量视图"><button className={requestsView ? "secondary" : "primary"} aria-pressed={!requestsView} onClick={() => setQuery({ view: "" })}>账号用量</button><button className={requestsView ? "primary" : "secondary"} aria-pressed={requestsView} onClick={() => setQuery({ view: "requests" })}>调用明细</button></div></div>
+        {list.loading ? <Loading /> : list.error ? <ErrorState message={list.error} retry={refresh} /> : <div className="admin-table-surface">{requestsView ? <RequestTable rows={rows} /> : <table className="admin-table admin-ai-table"><thead><tr><th>账号</th><th>调用次数</th><th>已记录 Token</th><th>估算费用</th><th>操作</th></tr></thead><tbody>{rows.map((row) => <tr key={`${row.account_id || "unassigned"}:${row.account_type}`}><td data-label="账号">{row.username || "未归属"}<small>{row.account_type === "teacher" ? "教师" : row.account_type === "student" ? "学生" : "未知类型"}</small></td><td data-label="调用次数">{count(row.calls)}<small>自动重试／兜底 {count(row.retries)}</small></td><td data-label="已记录 Token">{count(row.total_tokens)}</td><td data-label="估算费用"><Cost row={row} /><Coverage row={row} /></td><td data-label="操作">{row.account_id && <button className="admin-link" onClick={() => setQuery({ account_id: row.account_id, view: "requests" })}>查看调用</button>}</td></tr>)}</tbody></table>}{!rows.length && <div className="admin-empty"><p>此范围内没有记录。</p></div>}<Pagination total={list.data.total} page={page} pageSize={pageSize} unit={requestsView ? "次调用" : "个账号"} onPage={(value) => setQuery({ page: String(value) }, false)} onSize={(value) => setQuery({ page_size: value })} /></div>}
+      </section>
+      <details className="admin-daily-table"><summary>查看每日用量</summary><table className="admin-table"><thead><tr><th>日期</th><th>调用</th><th>Token</th><th>估算费用</th></tr></thead><tbody>{data.daily.map((row) => <tr key={row.day}><td>{row.day}</td><td>{count(row.calls)}</td><td>{count(row.total_tokens)}</td><td><Cost row={row} /><Coverage row={row} /></td></tr>)}</tbody></table></details>
+      <details className="admin-ai-method"><summary>统计口径与价格来源</summary><p>记录 OpenAI 兼容分析及插图请求，包括兼容入口、重试和兜底。响应成功表示拿到了可解析的模型响应；业务报告仍可能在后续校验或保存时失败。Coze 工作流暂未纳入。</p><p>Token 仅累计上游返回的数据；缓存命中包含在输入 Token 中，推理 Token 包含在输出中。缺失计量和未定价调用不参与费用合计，零元只用于已确认的零用量。</p><p>费用以人民币展示，按调用时保存的公开单价估算，不扣除赠送额度或渠道折扣。<a href={data.prices.deepseek.source} target="_blank" rel="noreferrer">DeepSeek</a> 的区间覆盖高峰／空闲价格；缓存命中未返回时，区间同时覆盖缓存的不确定性。<a href={data.prices.volcengine.source} target="_blank" rel="noreferrer">火山 Seedream</a> 按生成图片数估算。TuZi 暂未定价。实际扣费以供应商账单为准。</p></details>
+    </>}
+  </>;
+}

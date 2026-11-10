@@ -1,31 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
-import { BookOpenCheck, Users, ChartColumn, LogOut, Plus, Search, ChevronLeft, ChevronRight, ChevronDown, Copy, Menu, RefreshCw, CircleAlert } from "lucide-react";
+import { BookOpenCheck, Users, ChartColumn, LogOut, Plus, Search, ChevronLeft, ChevronDown, Copy, Menu, CircleAlert, Cpu } from "lucide-react";
+import AdminAIUsage from "./AdminAIUsage.jsx";
+import { dateText, today, daysBefore, paramsUrl, Loading, ErrorState, Metrics, Pagination, DateFilters } from "./adminUi.jsx";
 import AdminAccountDialog from "./AdminAccountDialog.jsx";
 import { useAdminResource } from "./adminApi.js";
 import "./admin.css";
 
 const GROUPS = { completed: "已完成", processing: "处理中", attention: "需关注", waiting: "待继续" };
 const STUDENT_STATES = { analyzing: "分析中", illustrating: "配图中", ready: "可导出", failed: "分析失败", illustration_failed: "配图失败" };
-const dateText = (value) => value ? new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(value)) : "尚无任务";
-function today() { return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10); }
-function daysBefore(day, days) { return new Date(Date.parse(`${day}T00:00:00Z`) - days * 86400000).toISOString().slice(0, 10); }
-function paramsUrl(path, values) { const query = new URLSearchParams(Object.entries(values).filter(([, value]) => value !== "" && value != null)); return `${path}?${query}`; }
-
 function Status({ disabled }) { return <span className={`admin-badge ${disabled ? "muted" : "success"}`}>{disabled ? "停用" : "启用"}</span>; }
-function Loading() { return <div className="admin-loading" role="status" aria-label="正在加载"><div /><div /><div /><span>正在读取账号与任务记录…</span></div>; }
-function ErrorState({ message, retry }) { return <div className="admin-empty" role="alert"><CircleAlert size={24} /><p>{message}</p><button className="secondary" onClick={retry}><RefreshCw size={16} />重试</button></div>; }
-function Metrics({ items }) { return <dl className="admin-metrics">{items.map(([name, value, unit]) => <div key={name}><dt>{name}</dt><dd>{value.toLocaleString("zh-CN")}<small>{unit}</small></dd></div>)}</dl>; }
-
-function Pagination({ total, page, pageSize, onPage, onSize, unit = "个账号" }) {
-  const last = Math.max(1, Math.ceil(total / pageSize));
-  return <div className="admin-pagination"><span>共 {total} {unit}</span><div><label>每页 <select value={pageSize} onChange={(event) => onSize(event.target.value)} aria-label="每页条数">{[20, 50, 100].map((size) => <option key={size} value={size}>{size} 条</option>)}</select></label><button className="secondary" aria-label="上一页" disabled={page <= 1} onClick={() => onPage(page - 1)}><ChevronLeft size={16} /></button><span>{page} / {last}</span><button className="secondary" aria-label="下一页" disabled={page >= last} onClick={() => onPage(page + 1)}><ChevronRight size={16} /></button></div></div>;
-}
-
-function DateFilters({ from, to, setQuery }) {
-  const now = today();
-  const preset = to === now ? from === now ? "1" : from === daysBefore(now, 6) ? "7" : from === daysBefore(now, 29) ? "30" : "custom" : "custom";
-  return <div className="admin-date-filter"><label>使用统计 <select value={preset} onChange={(event) => { const count = Number(event.target.value); if (count) setQuery({ from: daysBefore(now, count - 1), to: now }); }}><option value="1">今天</option><option value="7">最近 7 天</option><option value="30">最近 30 天</option><option value="custom" disabled>自定义</option></select></label><div className="admin-date-inputs"><label><span className="admin-sr">开始日期</span><input type="date" value={from} max={to} onChange={(event) => { if (event.target.value) setQuery({ from: event.target.value }); }} /></label><span>至</span><label><span className="admin-sr">结束日期</span><input type="date" value={to} min={from} onChange={(event) => { if (event.target.value) setQuery({ to: event.target.value }); }} /></label></div><span className="admin-muted">UTC+8 · 最多 366 天</span></div>;
-}
 
 function AccountTable({ data, query, setQuery, viewAccount, overview = false }) {
   const page = Number(query.get("page") || 1), pageSize = Number(query.get("page_size") || 20);
@@ -62,9 +45,10 @@ export default function AdminApp({ currentUser, onLogout, onAuthExpired }) {
   const query = new URLSearchParams(location.search);
   const accountId = location.path.match(/^\/admin\/accounts\/([^/]+)$/)?.[1];
   const overview = location.path === "/admin/usage";
+  const aiView = location.path === "/admin/ai-usage";
   const dates = { from: query.get("from") || daysBefore(today(), 29), to: query.get("to") || today() };
   const listParams = { ...dates, q: query.get("q"), account_type: query.get("account_type"), disabled: query.get("disabled"), sort: overview ? "tasks" : query.get("sort") || "created", page: query.get("page") || "1", page_size: query.get("page_size") || "20" };
-  const url = accountId ? paramsUrl(`/api/admin/accounts/${accountId}`, dates) : paramsUrl("/api/admin/accounts", listParams);
+  const url = aiView ? null : accountId ? paramsUrl(`/api/admin/accounts/${accountId}`, dates) : paramsUrl("/api/admin/accounts", listParams);
   const state = useAdminResource(url, revision, onAuthExpired);
   const usage = useAdminResource(overview ? paramsUrl("/api/admin/usage", { ...dates, account_type: query.get("account_type") }) : null, revision, onAuthExpired);
   const refresh = () => setRevision((value) => value + 1);
@@ -111,13 +95,14 @@ export default function AdminApp({ currentUser, onLogout, onAuthExpired }) {
   const account = state.data?.account;
   return <div className="admin-shell">
     <header className="admin-topbar"><div className="admin-brand"><BookOpenCheck size={30} /><strong>错题分层作业</strong><span>管理后台</span></div><div className="admin-top-actions"><span>{currentUser.username}</span><button className="admin-link" onClick={onLogout}><LogOut size={16} />退出</button><button className="admin-icon-button admin-menu-toggle" aria-label="展开导航" aria-expanded={navOpen} onClick={() => setNavOpen(!navOpen)}><Menu size={22} /></button></div></header>
-    <nav className={`admin-sidebar ${navOpen ? "open" : ""}`} aria-label="管理后台导航"><a href="/admin/accounts" aria-current={!overview ? "page" : undefined} onClick={(event) => route(event, "/admin/accounts", "")}><Users size={21} />账号管理</a><a href="/admin/usage" aria-current={overview ? "page" : undefined} onClick={(event) => route(event, "/admin/usage", "")}><ChartColumn size={21} />使用概览</a></nav>
+    <nav className={`admin-sidebar ${navOpen ? "open" : ""}`} aria-label="管理后台导航"><a href="/admin/accounts" aria-current={!overview && !aiView ? "page" : undefined} onClick={(event) => route(event, "/admin/accounts", "")}><Users size={21} />账号管理</a><a href="/admin/usage" aria-current={overview ? "page" : undefined} onClick={(event) => route(event, "/admin/usage", "")}><ChartColumn size={21} />使用概览</a><a href="/admin/ai-usage" aria-current={aiView ? "page" : undefined} onClick={(event) => route(event, "/admin/ai-usage", "")}><Cpu size={21} />AI 消耗</a></nav>
     <main className="admin-main">
-      {accountId ? <>
+      {aiView ? <AdminAIUsage query={query} dates={dates} setQuery={setQuery} revision={revision} refresh={refresh} onAuthExpired={onAuthExpired} /> : accountId ? <>
         <a className="admin-back" href={`/admin/accounts${location.search}`} onClick={(event) => route(event, "/admin/accounts")}><ChevronLeft size={16} />账号管理</a>
         {state.loading ? <Loading /> : state.error ? <ErrorState message={state.error} retry={refresh} /> : <>
           <div className="admin-heading"><div><div className="admin-account-title"><h1>{account.username}</h1><span className="admin-badge muted">{account.account_type === "teacher" ? "教师" : "学生"}</span><Status disabled={account.disabled} /></div><p className="admin-account-meta">创建于 {dateText(account.created_at)}<button className="admin-link" onClick={() => copyUsername(account.username)}><Copy size={14} />复制用户名</button></p></div><details className="admin-account-menu" ref={actions}><summary className="secondary">账号操作<ChevronDown size={16} /></summary><div><button onClick={() => openAction("password", account)}>重置密码</button><button className={account.disabled ? "" : "danger-text"} onClick={() => openAction(account.disabled ? "enable" : "disable", account)}>{account.disabled ? "启用账号" : "停用账号"}</button></div></details></div>
           <section className="admin-account-summary"><h2>使用情况</h2><DateFilters {...dates} setQuery={setQuery} /><Metrics items={account.account_type === "teacher" ? [["创建批次", account.task_count, "批"], ["已生成报告", account.completed_count, "批"], ["有效作业", account.valid_count, "份"], ["待核查", account.needs_review_count, "份"]] : [["提交作业", account.task_count, "次"], ["已就绪作业", account.completed_count, "次"], ["上传页数", account.page_count, "页"], ["需关注作业", account.attention_count, "次"]]} /></section>
+          <p><a href={`/admin/ai-usage?from=${dates.from}&to=${dates.to}&account_id=${accountId}`} onClick={(event) => route(event, "/admin/ai-usage", `?from=${dates.from}&to=${dates.to}&account_id=${accountId}`)}>查看此账号的 AI 消耗与调用明细</a></p>
           <Tasks key={accountId} account={account} dates={dates} query={query} setQuery={setQuery} revision={revision} onAuthExpired={onAuthExpired} retry={refresh} />
         </>}
       </> : <>
@@ -128,7 +113,7 @@ export default function AdminApp({ currentUser, onLogout, onAuthExpired }) {
         {overview && (usage.loading ? <Loading /> : usage.error ? <ErrorState message={usage.error} retry={refresh} /> : <><Metrics items={[["有任务的账号", usage.data.summary.active_accounts, "个"], ["创建任务", usage.data.summary.task_count, "个"], ["已完成任务", usage.data.summary.completed_count, "个"], ["需关注任务", usage.data.summary.attention_count, "个"]]} />{query.get("account_type") === "teacher" && <p className="admin-muted">有效作业：{usage.data.summary.valid_count} 份</p>}{query.get("account_type") === "student" && <p className="admin-muted">上传页数：{usage.data.summary.page_count} 页</p>}<UsageChart daily={usage.data.daily} kind={query.get("account_type")} />{usage.data.unassigned_tasks > 0 && <p className="admin-notice">此期间有 {usage.data.unassigned_tasks} 个未归属历史任务，未计入账号用量。</p>}<h2>账号用量</h2></>)}
         {state.loading ? <Loading /> : state.error ? <ErrorState message={state.error} retry={refresh} /> : state.data.totals.total === 0 ? <div className="admin-empty"><Users size={30} /><h2>还没有教师或学生账号</h2><button className="primary" onClick={() => setDialog({ action: "create" })}><Plus size={16} />创建账号</button></div> : <AccountTable data={state.data} query={query} setQuery={setQuery} viewAccount={viewAccount} overview={overview} />}
       </>}
-      <p className="admin-scope">按任务创建时间统计，结果为当前状态；最近任务显示全部时间内的最近记录。<br />统计教师批量任务与学生作业；演示及历史兼容接口不计入。</p>
+      {!aiView && <p className="admin-scope">按任务创建时间统计，结果为当前状态；最近任务显示全部时间内的最近记录。<br />统计教师批量任务与学生作业；演示及历史兼容接口不计入。</p>}
     </main>
     {toast && <div className="admin-toast" role="status">{toast}</div>}
     {dialog && <AdminAccountDialog {...dialog} onClose={() => setDialog(null)} onChanged={(message) => { setToast(message); refresh(); }} onView={(id) => navigate(`/admin/accounts/${id}`)} onAuthExpired={onAuthExpired} />}

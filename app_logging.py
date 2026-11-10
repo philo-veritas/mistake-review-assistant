@@ -64,6 +64,8 @@ class RequestLoggingMiddleware:
         if scope["type"] != "http" or not scope["path"].startswith("/api/"):
             await self.app(scope, receive, send)
             return
+        import ai_usage
+        usage_token = ai_usage.context.set(None)
         token = request_id.set(uuid4().hex)
         started = monotonic()
         status: int | None = None
@@ -89,3 +91,4 @@ class RequestLoggingMiddleware:
                 log_event(logging.INFO, "request.finished", method=scope["method"], route=route,
                           status_code=status, elapsed_ms=round((monotonic() - started) * 1000))
             request_id.reset(token)
+            ai_usage.context.reset(usage_token)

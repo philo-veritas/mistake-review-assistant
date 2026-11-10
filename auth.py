@@ -324,6 +324,8 @@ async def current_user(request: Request) -> dict[str, Any]:
         return {"id": None, "username": "legacy", "account_type": account_type, "disabled": False}
     if not user:
         raise HTTPException(401, "请先登录。", headers={"WWW-Authenticate": "Cookie"})
+    import ai_usage
+    ai_usage.context.set({"account_id": user["id"], "account_type": user["account_type"], "task_type": "legacy"})
     return user
 
 
