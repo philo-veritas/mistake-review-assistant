@@ -1,5 +1,7 @@
 # 新加坡服务器部署
 
+本文记录特定服务器及已有 Nginx 网络的运维方式，以下域名、SSH 别名、目录与网络名均不是复现前提。首次部署到自己的机器请使用 [通用部署指南](../docs/DEPLOYMENT.md)。下方“首次上线验证”为历史记录，当前版本验证见 [复现指南](../docs/REPRODUCE.md#本次文档核验记录)。
+
 - SSH：`aliyun-singapore`（`43.98.185.187`）。
 - 网站：`https://homework.philoveritas.com`，DNS 使用 A 记录、仅 DNS。
 - 程序目录：`/opt/mistake-review-assistant`。

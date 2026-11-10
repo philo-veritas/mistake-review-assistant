@@ -6,7 +6,7 @@
 
 - **后端**：Python 3.12 + FastAPI + httpx，入口 `main.py`。
 - **前端**：React + Vite，源码在 `web/`。生产构建输出 `web/dist/`，由 FastAPI 提供静态文件；不保留旧聊天页面作为入口。
-- **外部服务**：OpenAI 兼容视觉模型，比赛版默认 TuZi；`AI_PROVIDER=coze` 仅用于已有接口的兼容路径。
+- **外部服务**：OpenAI 兼容视觉模型，`.env.example` 选择 DeepSeek 分析、TuZi 插图；未设置 `AI_PROVIDER` 时代码默认 `openai`。`AI_PROVIDER=coze` 仅用于已有接口的兼容路径。
 - **数据库**：本地 SQLite，默认 `data/app.db`。`analysis_cases` 保存教师案例，`wrong_questions` 保存早期学生错题接口的数据。两者不是同一数据集。
 
 ## 目录结构
@@ -64,7 +64,7 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 
 | 接口 | 行为 |
 | --- | --- |
-| `GET /` | 返回 `web/dist/index.html`，禁缓存；缺少构建产物时给出构建提示 |
+| `GET /`、`GET /teacher`、`GET /student` | 返回 `web/dist/index.html`，禁缓存；React 按路径呈现介绍页、教师端、学生端，缺少构建产物时给出构建提示 |
 | `GET /assets/...` | 提供 Vite 构建后的静态资源 |
 | `GET /healthz` | 返回 `{"status":"ok"}` |
 | `GET /api/cases` | 返回最近案例摘要 |
@@ -87,7 +87,7 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 
 ## 前端实现约束
 
-- `/` 首屏为教师工作台，`/student` 为学生作业本；不弹角色选择。独立账号及用户隔离仍待实施，见 `docs/FUTURE_PLAN.md`。
+- `/` 为介绍页，`/teacher` 为教师工作台，`/student` 为学生作业本。独立账号及用户隔离已实施，账号由 `manage_accounts.py` 管理，见 `docs/CONFIGURATION.md`。
 - 分层语义固定为 A「学有余力」、B「中等水平」、C「基础薄弱」，显示顺序始终 A → B → C。
 - 审核进度显示每层总题数、已审核数和待审核数；每题导航提供明确的审核文字状态。
 - 修改已审核题目后重新标记为待审核。切换层级、题目或案例时，应保留当前页面中的编辑草稿。
@@ -108,7 +108,7 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 
 学生端上传同一个人的同一次作业，允许 1 至 6 页，不能套用教师批量「一张图一份作业」假设。`student_homework` 保存个人报告及 analyzing、illustrating、ready、failed、illustration_failed 状态，不进入教师案例列表。使用独立的 `providers/student_report.py` 校验逐题结果、个人建议和 A/B/C 练习，不生成班级统计。原图不落盘。
 
-学生无需审核，所需图示按结构化 `illustration_required` 自动生成，不提供生成开关；题干必须包含精确条件。图片下载为 data URL 随报告保存，重试仅补缺失图。`/api/student/homework/{id}/pdf` 仅接受已完成且必要图片齐全的作业。后台任务和重试共用按作业的进程锁，模型调用共用教师批量的两个并发名额；服务启动恢复中断状态。账户未实施前，页面入口和独立数据表不构成用户权限隔离。
+学生无需审核，所需图示按结构化 `illustration_required` 自动生成，不提供生成开关；题干必须包含精确条件。图片下载为 data URL 随报告保存，重试仅补缺失图。`/api/student/homework/{id}/pdf` 仅接受已完成且必要图片齐全的作业。后台任务和重试共用按作业的进程锁，模型调用共用教师批量的两个并发名额；服务启动恢复中断状态。访问由后端账号类型与数据归属校验控制，不能仅依赖页面入口或独立数据表进行权限隔离。
 
 `case_store.py` 和 `db.py` 通过 `asyncio.to_thread` 包装 SQLite 同步操作，异步路由中禁止直接执行阻塞数据库调用。SQLite 开启 WAL，数据库路径由 `SQLITE_DB_PATH` 配置。
 

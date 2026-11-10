@@ -4,27 +4,51 @@
 
 前端使用 React + Vite，后端使用 Python 3.12 + FastAPI，案例与审核结果保存在本地 SQLite。作业分析支持直连 DeepSeek 官网，可选情境插图通过 TuZi 生成；两者均由后端调用 OpenAI 兼容 API。生产部署只需一个 Python 服务，前端构建后由 FastAPI 提供静态文件。
 
+## 文档导航与复现入口
+
+首次拿到代码，建议按 [复现与验收指南](docs/REPRODUCE.md) 从空环境开始操作。没有模型凭证也可以完成登录、演示案例审核和 PDF 导出；真实图片分析及插图生成需要自行配置外部服务凭证，可能产生费用。
+
+| 文档 | 内容 |
+| --- | --- |
+| [复现与验收指南](docs/REPRODUCE.md) | 环境安装、首次登录、无模型演示、真实作业样例、验收清单与交付清单 |
+| [答辩者阅读资料](docs/答辩准备/README.md) | 产品场景、提示词与模型选择、coding agent 协作方法、能力边界与改进方向 |
+| [配置参考](docs/CONFIGURATION.md) | 环境变量、模型路由、数据库路径、账号管理与常见错误 |
+| [代码结构与接口](docs/ARCHITECTURE.md) | 模块职责、数据流、状态和主要接口，便于阅读及修改源码 |
+| [通用部署指南](docs/DEPLOYMENT.md) | 独立 Docker 运行、数据持久化、备份恢复和升级 |
+| [本页教师操作](#当前流程) / [学生操作](#学生端) | 两端的实际使用方式 |
+| [部署记录](deploy/README.md) | 特定服务器的运维步骤，不能直接当作新机器的默认配置 |
+| [设计规范](DESIGN.md) / [参赛介绍](docs/CONTEST_INTRO.md) | 页面规范与教学场景介绍 |
+
+[最初规划](docs/PROJECT_PLAN.md)、[后续规划及实施状态](docs/FUTURE_PLAN.md) 和 [历史排障记录](DEBUG.md) 保留决策背景；其中历史验证数字和规划功能不代表当前版本已验收。当前复现结果见 [验证记录](docs/REPRODUCE.md#本次文档核验记录)。
+
 ## 启动
 
 开发和构建需要 Python 3.12、Node.js 22.12+ 与 npm。在项目根目录执行：
 
 ```bash
-python3.12 -m pip install -r requirements.txt
-python3.12 -m playwright install --only-shell chromium
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m playwright install --only-shell chromium
 npm --prefix web ci
 npm --prefix web run build
-DEPLOY_RUN_PORT=8767 bash ./start.sh
+# 首次创建；已有 .env 时保留原配置，不覆盖。
+test -f .env || cp .env.example .env
+export SQLITE_DB_PATH="$PWD/data/app.db"
+python manage_accounts.py create teacher1 --type teacher
+python manage_accounts.py create student1 --type student
+PYTHON_BIN="$PWD/.venv/bin/python" DEPLOY_RUN_PORT=8767 bash ./start.sh
 ```
 
-打开 <http://127.0.0.1:8767>。端口由 `DEPLOY_RUN_PORT` 指定，未设置时默认使用 5000。如果端口已被其他程序占用，换用一个空闲端口。
+打开 <http://127.0.0.1:8767> 查看介绍页，进入 `/teacher` 或 `/student` 并使用对应类型账号登录。创建账号时交互式输入至少 8 位密码，没有内置通用账号或默认密码。端口由 `DEPLOY_RUN_PORT` 指定，未设置时默认使用 5000。如果端口已被其他程序占用，换用一个空闲端口。
 
-首次使用需由运维创建账号（页面不提供注册）：
+页面不提供注册；在同一虚拟环境及数据库配置下可查看账号：
 
 ```bash
-python3.12 manage_accounts.py create teacher1 --type teacher
-python3.12 manage_accounts.py create student1 --type student
-python3.12 manage_accounts.py list
+python manage_accounts.py list
 ```
+
+`manage_accounts.py` 不自动读取 `.env`；上面的 `export SQLITE_DB_PATH` 让账号命令与后端连接同一数据库。换终端后须重新激活虚拟环境并设置该变量。完整步骤及 Windows WSL2 用法见 [复现指南](docs/REPRODUCE.md)。
 
 账号支持 `reset-password`、`disable`、`enable`；认证上线前的历史数据可用
 `assign-orphans <用户名>` 明确归属。生产 HTTPS 保持 `AUTH_COOKIE_SECURE=1`（默认），本地 HTTP 会按请求协议自动省略 Secure 标志。
@@ -48,11 +72,10 @@ Linux 首次部署还需 Chromium 系统依赖及中文字体，见下方“部�
 | `DEMO_FALLBACK_ENABLED` | 仅旧兼容分析接口使用；批量分析失败保留实际结果，支持重试 |
 | `SQLITE_DB_PATH` | SQLite 路径，默认 `data/app.db` |
 
-`AI_PROVIDER=deepseek` 使用官网 `https://api.deepseek.com/chat/completions` 与
-`deepseek-flash`（DeepSeek-V4.1-Flash，支持图片及 JSON 输出），不会沿用 TuZi 的模型别名
+当前代码在 `AI_PROVIDER=deepseek` 时请求 `https://api.deepseek.com/chat/completions` 与
+`deepseek-flash`，并发送图片及 JSON 输出参数，不会沿用 TuZi 的模型别名
 或 `OPENAI_CHAT_URL`。作业分析与插图分别使用各自服务的凭证，不会把另一服务的 Key 发过去。
-官网说明：[模型](https://api-docs.deepseek.com/quick_start/pricing/)、
-[图片输入](https://api-docs.deepseek.com/guides/vision)。修改 `.env` 后重启后端。
+模型标识与服务能力需以实际账号和供应商当时开放的服务为准；代码中的默认值不保证上游永久可用。修改 `.env` 后重启后端。完整变量及读取顺序见 [配置参考](docs/CONFIGURATION.md)。
 
 插图优先调用 TuZi 的 `gpt-image-2.5`。配置 `VOLCENGINE_API_KEY` 后，主模型请求失败、
 超时、凭证缺失或没有返回可用图片时，自动尝试一次火山 `doubao-seedream-5-0-260128`。
@@ -97,7 +120,7 @@ DEPLOY_RUN_PORT=8767 npm --prefix web run dev
 
 ## 学生端
 
-访问 `/student`，或点击教师工作台顶部的“学生端”。这是独立的作业页面入口，需使用学生账号登录；教师账号与学生账号的数据和工作区相互隔离。
+从首页进入学生端，或直接访问 `/student`。这是独立的作业页面入口，需使用学生账号登录；教师账号与学生账号的数据和工作区相互隔离。浏览器已登录教师账号时，先退出再登录学生账号，或使用独立浏览器会话。
 
 1. 选择年级、学科，上传自己的同一次作业（1 至 6 页，单张原图最多 15 MiB）。主题可自动提取；浏览器逐张压缩到 1 MB 以内再上传。
 2. 后端按一名学生的一份多页作业分析，展示逐题正确、错误、未作答、未判读状态和个人学习建议，并生成 A/B/C 各 1 至 3 道练习。
@@ -111,7 +134,7 @@ DEPLOY_RUN_PORT=8767 npm --prefix web run dev
 
 ## 部署与数据
 
-阿里云新加坡服务器与现有网站共用 Nginx 的部署方式、Let’s Encrypt 续期及维护命令，见 [部署说明](deploy/README.md)。
+首次部署到自己的机器，使用 [通用部署指南](docs/DEPLOYMENT.md)。阿里云新加坡服务器与现有网站共用 Nginx 的历史部署方式、Let’s Encrypt 续期及维护命令，见 [部署记录](deploy/README.md)。仓库 `compose.yaml` 依赖该服务器的外部网络且不发布主机端口，不适合在新机器上直接照搬。
 
 对 2 核 4 GB、1 至 3 名演示用户，采用单个 Uvicorn 进程和本地 SQLite；主要模型计算在外部服务完成。批量分析最多同时执行 2 个模型请求，单任务串行推进，每个图片请求限制为 10 MiB。请保持单 worker，进程内锁负责避免同一任务重复执行。浏览器按批压缩和发送，服务器不一次接收全部 60 张原图。这些是资源上限设置，真实耗时取决于模型服务，尚未进行服务器负载实测。
 
@@ -186,3 +209,5 @@ npm --prefix web run build
 ```
 
 交互变更还需在浏览器检查层级切换、审核计数、生成中的状态保持，以及桌面和移动端导出预览。
+
+测试命令、通过标准及当前已知失败见 [复现与验收指南](docs/REPRODUCE.md#自动化验证)。测试和构建成功不等于真实模型识别质量或生产部署已通过验收。
