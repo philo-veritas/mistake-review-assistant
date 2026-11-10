@@ -57,6 +57,8 @@ bin/
 # Editor / IDE
 .vscode/
 .idea/
+.agents/
+.codex/
 *.iml
 
 # OS / misc
