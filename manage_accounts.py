@@ -13,7 +13,7 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     create = sub.add_parser("create")
     create.add_argument("username")
-    create.add_argument("--type", choices=("teacher", "student"), required=True, dest="account_type")
+    create.add_argument("--type", choices=("teacher", "student", "admin"), required=True, dest="account_type")
     for name in ("reset-password", "disable", "enable"):
         command = sub.add_parser(name); command.add_argument("username")
     sub.add_parser("list")

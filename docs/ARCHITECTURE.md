@@ -8,6 +8,7 @@
 | --- | --- |
 | `main.py` | FastAPI 入口、生命周期、登录接口、教师案例、插图与兼容路由；提供构建后的静态页面 |
 | `auth.py` / `manage_accounts.py` | 密码哈希、Cookie 会话、账号类型和归属校验；命令行管理账号 |
+| `admin_api.py` / `admin_store.py` | 管理员鉴权、同源写入校验、业务账号维护与任务聚合查询 |
 | `batch_analysis.py` / `batch_store.py` | 教师首图模板、分批批改、重试、排除与最终报告落库；进程锁及共享模型名额 |
 | `student_api.py` / `student_store.py` | 一个人的一次多页作业、后台分析及自动配图、重试和进度恢复 |
 | `case_store.py` | 教师案例、演示数据、审核状态、插图合并及 SQLite 表结构 |
@@ -21,6 +22,7 @@
 | `web/src/main.jsx` / `HomePage.jsx` / `AuthGate.jsx` | 路径入口、介绍页、登录和账号类型检查 |
 | `web/src/App.jsx` / `UploadDialog.jsx` | 教师工作台、编辑草稿、审核与批量上传 |
 | `web/src/StudentApp.jsx` | 学生上传、状态轮询、练习查看及导出 |
+| `web/src/AdminApp.jsx` / `AdminAccountDialog.jsx` | 账号管理、维护确认／表单、个人与全局使用统计 |
 | `web/src/imageCompression.js` | 上传前按尺寸和文件字节数压缩 |
 | `web/src/math.js` / `worksheetExport.js` | 文字和数学内容渲染、独立导出 HTML 排版 |
 | `tests/` | 接口、模型响应校验、并发、重试及日志回归 |
@@ -51,6 +53,7 @@ SQLite 使用 WAL。同步数据库操作通过 `asyncio.to_thread` 等包装进
 | 表 | 内容 |
 | --- | --- |
 | `accounts` / `auth_sessions` | 账号、密码哈希、会话 token 哈希与有效期 |
+| `account_admin_events` | 网页账号创建、停用、启用和改密的操作者、目标、动作与时间 |
 | `analysis_cases` | 教师案例摘要及 `report_json`，审核状态和图片随报告保存 |
 | `analysis_batches` | 模板、任务进度及逐份批改结果，包含用户归属 |
 | `student_homework` | 学生单次报告、用户归属、后台分析和配图状态 |
@@ -77,11 +80,27 @@ SQLite 使用 WAL。同步数据库操作通过 `asyncio.to_thread` 等包装进
 
 | 方法与路径 | 请求 / 返回 |
 | --- | --- |
-| `GET /`、`/teacher`、`/student` | 同一前端入口，React 按路径显示不同页面；无构建产物时 503 |
+| `GET /`、`/teacher`、`/student`、`/admin` 及其定义的子路由 | 同一前端入口，React 按路径显示不同页面；无构建产物时 503 |
 | `GET /healthz` | `{"status":"ok"}`，不验证模型服务 |
 | `POST /api/auth/login` | `{username,password}`，成功返回 `{user}` 并设置 Cookie |
 | `GET /api/auth/me` | 当前登录用户 `{user}` |
 | `POST /api/auth/logout` | 撤销会话，返回 `{ok:true}` |
+
+### 管理后台
+
+`/api/admin/*` 只允许管理员，普通教师／学生无权访问。管理响应只返回账号元数据和任务摘要，不返回作业正文、图片或凭证。账号维护的数据库写入、会话撤销和审计在同一事务中提交。
+
+| 方法与路径 | 请求 / 返回 |
+| --- | --- |
+| `GET /api/admin/accounts` | 搜索、类型／状态筛选、分页和期间用量；支持创建时间、任务量、最近任务排序 |
+| `POST /api/admin/accounts` | `{username,password,account_type}`，只创建教师／学生 |
+| `GET /api/admin/accounts/{id}` | 账号元数据与期间汇总 |
+| `PATCH /api/admin/accounts/{id}` | `{disabled:true/false}`，停用／启用 |
+| `POST /api/admin/accounts/{id}/reset-password` | `{password}`，重置密码并撤销所有旧会话 |
+| `GET /api/admin/accounts/{id}/tasks` | 按主题／编号、状态筛选的任务摘要分页 |
+| `GET /api/admin/usage` | 期间全局汇总、每日新建任务及未归属任务数量 |
+
+日期参数 `from/to` 为 UTC+8 的自然日（两端日期均包含），默认最近 30 天，最多 366 天。统计按任务创建时间与查询时状态计算，重试和关联案例不会重复计数；教师有效份数与学生页数独立呈现。写入请求的同源要求与管理员初始化见 [配置参考](CONFIGURATION.md#管理后台)。
 
 ### 教师批量与案例
 

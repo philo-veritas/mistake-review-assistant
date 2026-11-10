@@ -9,6 +9,8 @@ const Page = path === ""
   ? HomePage
   : path === "/student"
   ? lazy(() => import("./StudentApp.jsx"))
+  : path === "/admin" || path.startsWith("/admin/")
+  ? lazy(() => import("./AdminApp.jsx"))
   : lazy(() => import("./App.jsx"));
 
 createRoot(document.getElementById("root")).render(

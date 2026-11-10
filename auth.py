@@ -42,7 +42,7 @@ def _connect() -> sqlite3.Connection:
             id TEXT PRIMARY KEY,
             username TEXT NOT NULL UNIQUE,
             password_hash TEXT NOT NULL,
-            account_type TEXT NOT NULL CHECK (account_type IN ('teacher','student')),
+            account_type TEXT NOT NULL CHECK (account_type IN ('teacher','student','admin')),
             disabled INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -56,9 +56,43 @@ def _connect() -> sqlite3.Connection:
         );
         CREATE INDEX IF NOT EXISTS idx_auth_sessions_account ON auth_sessions(account_id);
         CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry ON auth_sessions(expires_at);
+        CREATE TABLE IF NOT EXISTS account_admin_events (
+            id INTEGER PRIMARY KEY,
+            actor_id TEXT NOT NULL,
+            account_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
         """
     )
+    _migrate_admin_type(conn)
     return conn
+
+
+def _migrate_admin_type(conn: sqlite3.Connection) -> None:
+    schema = conn.execute("SELECT sql FROM sqlite_master WHERE name='accounts'").fetchone()[0]
+    if "'admin'" in schema:
+        return
+    # Rebuild the CHECK constraint without renaming the old table: renaming it
+    # first would rewrite the sessions' foreign-key target on recent SQLite.
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        schema = conn.execute("SELECT sql FROM sqlite_master WHERE name='accounts'").fetchone()[0]
+        if "'admin'" not in schema:
+            conn.execute("""CREATE TABLE accounts_with_admin (
+                id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+                account_type TEXT NOT NULL CHECK (account_type IN ('teacher','student','admin')),
+                disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            )""")
+            conn.execute("""INSERT INTO accounts_with_admin
+                SELECT id,username,password_hash,account_type,disabled,created_at,updated_at FROM accounts""")
+            conn.execute("DROP TABLE accounts")
+            conn.execute("ALTER TABLE accounts_with_admin RENAME TO accounts")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        conn.close()
+        raise
 
 
 def _now() -> datetime:
@@ -103,10 +137,10 @@ def _validate_password(password: str) -> str:
     return password
 
 
-def _create_sync(username: str, password: str, account_type: str) -> dict[str, Any]:
+def _create_sync(username: str, password: str, account_type: str, actor_id: str | None = None) -> dict[str, Any]:
     username = _validate_username(username)
     password = _validate_password(password)
-    if account_type not in {"teacher", "student"}:
+    if account_type not in {"teacher", "student", "admin"}:
         raise ValueError("账号类型无效。")
     account_id = secrets.token_urlsafe(18)
     stamp = _stamp(_now())
@@ -115,12 +149,44 @@ def _create_sync(username: str, password: str, account_type: str) -> dict[str, A
             "INSERT INTO accounts (id,username,password_hash,account_type,created_at,updated_at) VALUES (?,?,?,?,?,?)",
             (account_id, username, _hash_password(password), account_type, stamp, stamp),
         )
+        if actor_id:
+            _audit(conn, actor_id, account_id, "create")
         conn.commit()
     return {"id": account_id, "username": username, "account_type": account_type, "disabled": False, "created_at": stamp}
 
 
 def create_account(username: str, password: str, account_type: str) -> dict[str, Any]:
     return _create_sync(username, password, account_type)
+
+
+def _audit(conn: sqlite3.Connection, actor_id: str, account_id: str, action: str) -> None:
+    conn.execute(
+        "INSERT INTO account_admin_events (actor_id,account_id,action,created_at) VALUES (?,?,?,?)",
+        (actor_id, account_id, action, _stamp(_now())),
+    )
+
+
+def maintain_account(account_id: str, actor_id: str, *, disabled: bool | None = None,
+                     password: str | None = None) -> None:
+    password_hash = _hash_password(_validate_password(password)) if password is not None else None
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT account_type,disabled FROM accounts WHERE id=?", (account_id,)).fetchone()
+        if not row:
+            raise LookupError("账号不存在。")
+        if row["account_type"] not in {"teacher", "student"}:
+            raise PermissionError("管理员账号请通过命令行维护。")
+        if password_hash is not None:
+            conn.execute("UPDATE accounts SET password_hash=?,updated_at=? WHERE id=?",
+                         (password_hash, _stamp(_now()), account_id))
+            conn.execute("DELETE FROM auth_sessions WHERE account_id=?", (account_id,))
+            _audit(conn, actor_id, account_id, "reset_password")
+        elif disabled is not None and bool(row["disabled"]) != disabled:
+            conn.execute("UPDATE accounts SET disabled=?,updated_at=? WHERE id=?",
+                         (int(disabled), _stamp(_now()), account_id))
+            if disabled:
+                conn.execute("DELETE FROM auth_sessions WHERE account_id=?", (account_id,))
+            _audit(conn, actor_id, account_id, "disable" if disabled else "enable")
 
 
 def list_accounts() -> list[dict[str, Any]]:
@@ -188,6 +254,9 @@ def assign_orphaned_data(username: str) -> int:
 
 def _login_sync(username: str, password: str) -> tuple[str, dict[str, Any]] | None:
     with _connect() as conn:
+        # Serialize credential verification and session creation with resets so
+        # a login using the old password cannot mint a session after revocation.
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM accounts WHERE username=?", (_validate_username(username),)).fetchone()
         if not row or row["disabled"] or not _verify_password(password, row["password_hash"]):
             return None
@@ -249,7 +318,8 @@ async def current_user(request: Request) -> dict[str, Any]:
     user = await asyncio.to_thread(_current_sync, token) if token else None
     # Preserve direct ASGI regression tests created before authentication existed.
     # Real requests always use a non-test Host and therefore require a session.
-    if not user and request.url.hostname in {"test", "testserver"} and not await asyncio.to_thread(_has_accounts_sync):
+    if (not user and not request.url.path.startswith("/api/admin")
+            and request.url.hostname in {"test", "testserver"} and not await asyncio.to_thread(_has_accounts_sync)):
         account_type = "student" if request.url.path.startswith("/api/student") else "teacher"
         return {"id": None, "username": "legacy", "account_type": account_type, "disabled": False}
     if not user:

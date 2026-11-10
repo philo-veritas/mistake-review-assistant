@@ -1,0 +1,8 @@
+{
+  "generator": "built-in image_gen",
+  "approved": true,
+  "purpose": "UI design concept; fictional data; not an implementation screenshot",
+  "prompt": "Using the attached administrator account list design as the exact visual reference, create the CREATE ACCOUNT interaction state for the same Chinese education web app. Preserve the reference screen's identity, Chinese typography, blue primary actions, dark slate sidebar, white and cool gray surfaces. Landscape high fidelity edge-to-edge app screen, no browser or device frame. Mark this as “设计示例”.\nThe original account list remains visible behind a softly dimmed overlay. A white right-side drawer occupies about 38 percent of the full width and the full height, with ample interior space and readable form fields. Its header is “创建账号” with an accessible “关闭” action. Intro text: “创建后可使用用户名和密码登录。”\nForm fields in order:\n“账号类型 *”, segmented choices “教师” selected and “学生”; helper “教师账号用于批量批改与分层作业。”\n“用户名 *”, input value “teacher_wang”; helper “3～64 位，支持字母、数字、点、下划线和短横线。”\n“初始密码 *”, empty password field, separate small “显示” action; helper “8～256 位。”\n“确认初始密码 *”, empty password field.\nBottom aligned buttons “取消” secondary and “创建账号” primary. Nothing is submitted. No email, phone, school, payment, administrator role option or automatic invitation. No extra invented fields. Precisely match the visual reference, make this an ordinary calm polished functional form rather than an illustration. All text readable, no decorative texture.",
+  "approval_scope": "UI layout and visual design",
+  "approval_evidence": "用户：UI 稿没问题"
+}

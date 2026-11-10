@@ -20,6 +20,8 @@
 ├── pdf_export.py        # 按需启动 Chromium 生成 A4 PDF，限制单份并发
 ├── student_api.py       # 学生单次多页作业分析、后台自动配图及重试
 ├── student_store.py     # SQLite 学生作业与配图进度，不存上传原图
+├── admin_api.py         # 管理员账号维护、权限及同源写入校验
+├── admin_store.py       # 管理后台分页和业务用量聚合，不返回报告正文
 ├── db.py                # SQLite 学生错题与班级聚合查询
 ├── providers/           # OpenAI 兼容模型 Provider
 ├── web/
@@ -88,6 +90,7 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 ## 前端实现约束
 
 - `/` 为介绍页，`/teacher` 为教师工作台，`/student` 为学生作业本。独立账号及用户隔离已实施，账号由 `manage_accounts.py` 管理，见 `docs/CONFIGURATION.md`。
+- `/admin` 为管理后台；初始管理员通过 CLI 创建，网页只维护教师／学生账号。停用、改密与会话撤销、审计必须同事务提交；统计按任务创建时间过滤，不能重复计入关联案例或把教师份数与学生页数相加。AI 消耗统计属于下一期。
 - 分层语义固定为 A「学有余力」、B「中等水平」、C「基础薄弱」，显示顺序始终 A → B → C。
 - 审核进度显示每层总题数、已审核数和待审核数；每题导航提供明确的审核文字状态。
 - 修改已审核题目后重新标记为待审核。切换层级、题目或案例时，应保留当前页面中的编辑草稿。

@@ -34,6 +34,7 @@ export SQLITE_DB_PATH="$PWD/data/app.db"
 python manage_accounts.py list
 python manage_accounts.py create teacher1 --type teacher
 python manage_accounts.py create student1 --type student
+python manage_accounts.py create admin1 --type admin
 ```
 
 账号创建、密码重置均交互输入密码，不要把密码作为 shell 参数或写入 `.env`。用户名长度为 3 至 64 位；密码长度为 8 至 256 位。
@@ -47,6 +48,26 @@ python manage_accounts.py enable teacher1
 ```
 
 重置密码或禁用会使已有会话失效。`assign-orphans <用户名>` 用于历史无主数据迁移，不是首次复现必需步骤；它会修改数据归属，应先备份并确认整批无主数据确实属于该账号，不能用于把不同人的历史数据随意归到一个人。
+
+### 管理后台
+
+首次通过上面的 `--type admin` 命令创建管理员，然后访问 `/admin` 登录。网页可创建教师／学生账号，查看业务使用情况，并在账号详情的「账号操作」中停用、启用或重置密码。管理员账号本身仍通过 CLI 维护；网页不提供删除账号或改换账号类型。
+
+停用或重置密码会使目标账号的全部登录会话失效。启用后需重新登录；为停用账号重置密码不会自动启用。已经开始的分析、配图或导出请求会继续处理，历史数据保留。维护动作写入 `account_admin_events`，不记录密码。
+
+现有账号表会在认证数据库首次连接时进行事务迁移，扩展管理员类型，保留账号 ID、密码散列和会话关联。生产升级前按现有部署流程备份 SQLite 数据库，CLI 与服务使用相同的绝对 `SQLITE_DB_PATH`。
+
+后台统计教师批量任务和学生作业，按任务创建时间筛选，显示当前处理结果；教师按批次／有效份数统计，学生按作业次数／页数统计。同一任务重试不重复计数；演示、历史兼容接口及无主任务不计入账号用量。默认最近 30 天，UTC+8，单次查询上限 366 天。本期不提供 AI 调用量、Token 或费用统计。
+
+后台写接口要求同源 `Origin`、`Content-Type: application/json` 和 `X-Requested-With: admin-console`。反向代理须保留原始 `Host` 并正确传递协议；前端自动附加请求头，不需要额外配置 API Key。
+
+回归测试使用独立空库，避免旧测试的匿名兼容路径受本地已有账号影响，例如：
+
+```bash
+ADMIN_TEST_DIR=$(mktemp -d)
+SQLITE_DB_PATH="$ADMIN_TEST_DIR/app.db" python3.12 -m unittest discover -s tests
+npm --prefix web run build
+```
 
 ## 分析与图片服务
 

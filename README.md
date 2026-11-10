@@ -16,6 +16,7 @@
 | [代码结构与接口](docs/ARCHITECTURE.md) | 模块职责、数据流、状态和主要接口，便于阅读及修改源码 |
 | [通用部署指南](docs/DEPLOYMENT.md) | 独立 Docker 运行、数据持久化、备份恢复和升级 |
 | [本页教师操作](#当前流程) / [学生操作](#学生端) | 两端的实际使用方式 |
+| [管理后台](#管理后台) | 业务账号创建、维护及使用情况查询 |
 | [部署记录](deploy/README.md) | 特定服务器的运维步骤，不能直接当作新机器的默认配置 |
 | [设计规范](DESIGN.md) / [参赛介绍](docs/CONTEST_INTRO.md) | 页面规范与教学场景介绍 |
 
@@ -98,6 +99,18 @@ DEPLOY_RUN_PORT=8767 npm --prefix web run dev
 ```
 
 使用 Vite 输出的地址访问前端，通常是 <http://localhost:5173>。Vite 将 `/api` 和 `/healthz` 代理到 `DEPLOY_RUN_PORT` 对应的后端；自定义后端地址可通过 `VITE_API_TARGET` 指定。所有模型请求仍经过后端，前端不持有 API Key。
+
+## 管理后台
+
+使用同一数据库配置，先通过 CLI 创建管理员，密码交互式输入：
+
+```bash
+python3.12 manage_accounts.py create admin1 --type admin
+```
+
+访问 `/admin` 登录后可查看、创建教师／学生账号，并在账号详情中停用、启用或重置密码。停用及改密会撤销该账号全部会话，保留历史作业；管理员自身的账号仍使用 CLI 维护。
+
+使用概览和账号详情展示任务量、完成情况及异常任务，教师按批次／有效份数、学生按次数／页数统计。时间范围按 UTC+8 的任务创建日期解释；AI 调用量、Token 和预估费用属于下一期。初始化、迁移和同源请求要求见 [配置参考](docs/CONFIGURATION.md#管理后台)。
 
 ## 当前流程
 

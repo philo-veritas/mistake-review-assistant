@@ -37,6 +37,7 @@ import student_store
 import auth
 from batch_analysis import router as batch_router
 from student_api import router as student_router
+from admin_api import router as admin_router
 from pdf_export import router as pdf_router
 from app_logging import RequestLoggingMiddleware, configure_logging, log_event
 
@@ -82,6 +83,7 @@ app.add_middleware(RequestLoggingMiddleware)
 app.include_router(batch_router)
 app.include_router(pdf_router)
 app.include_router(student_router)
+app.include_router(admin_router)
 
 app.mount(
     "/assets", StaticFiles(directory=WEB_DIST / "assets", check_dir=False), name="web-assets"
@@ -159,6 +161,10 @@ async def _analyze_images(
 @app.get("/")
 @app.get("/teacher")
 @app.get("/student")
+@app.get("/admin")
+@app.get("/admin/accounts")
+@app.get("/admin/accounts/{account_id}")
+@app.get("/admin/usage")
 async def index() -> Response:
     """Serve the React production build without caching its asset manifest."""
     production_index = WEB_DIST / "index.html"
@@ -866,6 +872,8 @@ async def _call_workflow(
 @app.post("/api/run")
 async def api_run(request: Request, user: dict[str, Any] = Depends(auth.current_user)) -> Response:
     """智能路由：有图走图片分析工作流，无图走对话流。"""
+    if user["account_type"] == "admin":
+        return JSONResponse({"error": "管理员请使用管理后台。"}, status_code=403)
     try:
         body = await request.json()
     except Exception:

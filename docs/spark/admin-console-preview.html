@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>管理后台 · UI 设计预览</title>
+  <style>
+    :root { color-scheme: light; --ink: #18232d; --muted: #52616e; --line: #dce3e9; --blue: #315bd6; }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 88px; }
+    body { margin: 0; color: var(--ink); background: #f4f6f8; font: 15px/1.65 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
+    ::selection { color: #18232d; background: #dbe6ff; }
+    a { color: var(--blue); text-underline-offset: 4px; }
+    a:focus-visible { outline: 3px solid var(--blue); outline-offset: 5px; border-radius: 3px; }
+    .skip { position: fixed; top: -80px; left: 16px; z-index: 3; background: white; padding: 12px; }
+    .skip:focus { top: 12px; }
+    header { position: sticky; top: 0; z-index: 2; background: #fff; border-bottom: 1px solid var(--line); }
+    .header-inner { max-width: 1488px; min-height: 72px; padding: 12px 32px; margin: auto; display: flex; align-items: center; gap: 32px; }
+    .brand { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+    .mark { width: 30px; height: 30px; color: var(--blue); }
+    h1 { font-size: 20px; margin: 0; font-weight: 650; }
+    nav { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+    nav a { color: var(--muted); text-decoration: none; padding: 9px 16px; border-radius: 6px; white-space: nowrap; }
+    nav a:hover, nav a[aria-current="location"] { background: #edf3ff; color: var(--blue); }
+    .spec-link { font-size: 13px; white-space: nowrap; }
+    main { max-width: 1488px; padding: 28px 32px 64px; margin: 0 auto; }
+    .intro { margin: 0 0 22px; color: var(--muted); font-size: 14px; }
+    .screen { scroll-margin-top: 16px; margin-bottom: 56px; }
+    .screen-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; margin-bottom: 16px; }
+    h2 { font-size: 23px; line-height: 1.35; margin: 0 0 5px; }
+    .screen-heading p { color: var(--muted); margin: 0; font-size: 14px; }
+    .original { display: inline-flex; align-items: center; gap: 7px; border: 1px solid #c8d1da; border-radius: 6px; background: #fff; padding: 8px 13px; white-space: nowrap; font-size: 13px; text-decoration: none; }
+    .original:hover { border-color: var(--blue); background: #edf3ff; }
+    .original svg { width: 16px; height: 16px; }
+    figure { margin: 0; }
+    .image-link { display: block; background: white; line-height: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; cursor: zoom-in; }
+    .image-link img { display: block; width: 100%; height: auto; aspect-ratio: 1584 / 992; }
+    figcaption { display: flex; gap: 24px; margin-top: 12px; color: var(--muted); font-size: 13px; }
+    figcaption strong { font-weight: 600; color: var(--ink); }
+    .footer { border-top: 1px solid var(--line); padding-top: 20px; color: var(--muted); font-size: 13px; }
+    @media (max-width: 900px) {
+      .header-inner { gap: 12px; padding: 12px 20px; flex-wrap: wrap; }
+      nav { order: 3; width: 100%; margin: 0; }
+      nav a { flex: 1; text-align: center; padding: 7px 12px; }
+      .spec-link { margin-left: auto; }
+      html { scroll-padding-top: 130px; }
+      main { padding: 24px 20px 48px; }
+      figcaption { flex-direction: column; gap: 4px; }
+    }
+    @media (max-width: 520px) {
+      h1 { font-size: 18px; }
+      h2 { font-size: 20px; }
+      .header-inner { padding: 10px 16px; }
+      main { padding: 20px 16px 40px; }
+      .screen { margin-bottom: 36px; }
+      .screen-heading { align-items: flex-start; flex-wrap: wrap; gap: 10px; }
+      .original { padding: 6px 10px; }
+      .screen-heading p { font-size: 13px; }
+      .intro { font-size: 13px; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#accounts">跳到设计稿</a>
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 7v14m0-14C9 4 5 4 2 5v14c3-1 7-1 10 2m0-14c3-3 7-3 10-2v14c-3-1-7-1-10 2"/></svg>
+        <h1>管理后台 · UI 设计</h1>
+      </div>
+      <nav aria-label="设计页面">
+        <a href="#accounts" aria-current="location">账号列表</a>
+        <a href="#create">创建账号</a>
+        <a href="#detail">使用详情</a>
+      </nav>
+      <a class="spec-link" href="2026-11-10-admin-console-design.md">功能设计文档</a>
+    </div>
+  </header>
+  <main>
+    <p class="intro">三张桌面视觉概念稿，使用示例数据。点击图片可打开原图并放大；图中的控件用于展示设计。</p>
+
+    <section class="screen" id="accounts" aria-labelledby="accounts-title">
+      <div class="screen-heading">
+        <div><h2 id="accounts-title">账号列表</h2><p>进入后台先找到账号，同时查看账号类型、状态和近期使用量。</p></div>
+        <a class="original" href="assets/admin-console/accounts.png" target="_blank" rel="noopener" aria-label="在新标签页放大账号列表设计稿"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6m0-6-7 7M9 21H3v-6m0 6 7-7"/></svg>放大查看</a>
+      </div>
+      <figure>
+        <a class="image-link" href="assets/admin-console/accounts.png" target="_blank" rel="noopener" aria-label="打开账号列表原图"><img src="assets/admin-console/accounts.png" width="1584" height="992" alt="账号列表设计：深色左侧导航、搜索与筛选、教师和学生账号表格，右上角为创建账号按钮。"></a>
+        <figcaption><span><strong>查找账号</strong> · 用户名搜索、类型与状态筛选。</span><span><strong>查看用量</strong> · 创建任务、已完成任务、最近任务。</span></figcaption>
+      </figure>
+    </section>
+
+    <section class="screen" id="create" aria-labelledby="create-title">
+      <div class="screen-heading">
+        <div><h2 id="create-title">创建账号</h2><p>右侧展开表单，保留列表上下文；选择账号类型并设置初始登录信息。</p></div>
+        <a class="original" href="assets/admin-console/create-account.png" target="_blank" rel="noopener" aria-label="在新标签页放大创建账号设计稿"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6m0-6-7 7M9 21H3v-6m0 6 7-7"/></svg>放大查看</a>
+      </div>
+      <figure>
+        <a class="image-link" href="assets/admin-console/create-account.png" target="_blank" rel="noopener" aria-label="打开创建账号原图"><img src="assets/admin-console/create-account.png" width="1584" height="992" loading="lazy" alt="创建账号设计：右侧白色表单包含教师或学生选择、用户名、初始密码、确认密码及创建按钮，背景为账号列表。"></a>
+        <figcaption><span><strong>必填信息</strong> · 账号类型、用户名、初始密码及确认密码。</span><span><strong>提交反馈</strong> · 重名在字段旁提示，成功后可继续创建。</span></figcaption>
+      </figure>
+    </section>
+
+    <section class="screen" id="detail" aria-labelledby="detail-title">
+      <div class="screen-heading">
+        <div><h2 id="detail-title">账号使用详情</h2><p>先看这个账号的使用量，再展开作业记录核查异常。</p></div>
+        <a class="original" href="assets/admin-console/account-detail.png" target="_blank" rel="noopener" aria-label="在新标签页放大使用详情设计稿"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6m0-6-7 7M9 21H3v-6m0 6 7-7"/></svg>放大查看</a>
+      </div>
+      <figure>
+        <a class="image-link" href="assets/admin-console/account-detail.png" target="_blank" rel="noopener" aria-label="打开账号使用详情原图"><img src="assets/admin-console/account-detail.png" width="1584" height="992" loading="lazy" alt="教师账号详情设计：顶部显示账号信息和日期范围，下方为批次、已生成报告、有效作业和待核查统计，再下方显示可展开的作业记录。"></a>
+        <figcaption><span><strong>教师账号</strong> · 按批次和作业份数展示。</span><span><strong>学生账号</strong> · 同一结构，换成作业次数和页数。</span></figcaption>
+      </figure>
+    </section>
+    <footer class="footer">设计范围：查看账号、创建账号、查看使用情况。完整统计口径、权限和异常状态见功能设计文档。</footer>
+  </main>
+  <script>
+    const navigation = document.querySelectorAll('nav a');
+    function updateNavigation() {
+      const current = location.hash || '#accounts';
+      for (const link of navigation) {
+        if (link.hash === current) link.setAttribute('aria-current', 'location');
+        else link.removeAttribute('aria-current');
+      }
+    }
+    addEventListener('hashchange', updateNavigation);
+    updateNavigation();
+  </script>
+</body>
+</html>

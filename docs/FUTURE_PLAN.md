@@ -2,9 +2,10 @@
 
 ## 简单用户系统（已实施）
 
-采用「简单登录 + CLI 管理账号 + 按用户隔离数据」，继续使用 React、FastAPI 和 SQLite，不增加外部账号服务。
+采用「简单登录 + 管理后台／CLI 管理账号 + 按用户隔离数据」，继续使用 React、FastAPI 和 SQLite，不增加外部账号服务。
 
-- 页面仅提供用户名、密码登录及退出，不提供注册或账号管理后台。账号类型为教师或学生，分别进入对应工作区。
+- 页面提供用户名、密码登录及退出，不提供公开注册。教师、学生和管理员分别进入对应工作区。
+- `/admin` 提供业务账号列表、创建、停用／启用、重置密码及业务用量查询；AI 消耗统计安排到下一期。
 - 运维 CLI 提供创建、列出、重置密码和禁用账号；密码交互式输入，不进入命令历史。
 - SQLite 保存账号、密码哈希和会话；使用 HttpOnly、Secure Cookie，支持会话过期。
 - 登录失败限速；重置密码、禁用账号时使已有会话失效。
@@ -15,7 +16,7 @@
 
 部署切换期间如仍保留 Nginx Basic Auth，应在确认应用登录可用后移除，避免重复登录。教师与学生账号通过后端类型校验和数据归属实现隔离。
 
-实现入口：`python3.12 manage_accounts.py create <用户名> --type teacher|student`，以及 `list`、`reset-password`、`disable`、`enable` 和 `assign-orphans`。生产 HTTPS 下设置 `AUTH_COOKIE_SECURE=1`（默认值）；本地 HTTP 开发会自动不设置 Secure 标志以便浏览器保存会话。
+实现入口：`python3.12 manage_accounts.py create <用户名> --type teacher|student|admin`，以及 `list`、`reset-password`、`disable`、`enable` 和 `assign-orphans`。管理员首次创建和自身维护走 CLI；细节见 [配置参考](CONFIGURATION.md#管理后台)。生产 HTTPS 下设置 `AUTH_COOKIE_SECURE=1`（默认值）；本地 HTTP 开发会自动不设置 Secure 标志以便浏览器保存会话。
 
 ## 学生单次作业流程（已实现）
 
