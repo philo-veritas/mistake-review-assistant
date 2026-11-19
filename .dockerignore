@@ -12,6 +12,7 @@
 !db.py
 !pdf_export.py
 !student_api.py
+!student_stage_review.py
 !student_store.py
 !admin_api.py
 !admin_store.py

@@ -6,7 +6,7 @@ import { DateFilters, ErrorState, Loading, Pagination, dateText, paramsUrl } fro
 const PROVIDERS = { deepseek: "DeepSeek 官网", tuzi: "TuZi", volcengine: "火山方舟", compatible: "兼容渠道" };
 const STATES = { pending: "进行中", succeeded: "响应成功", failed: "调用失败", cancelled: "已取消", interrupted: "中断未结" };
 const PURPOSES = { "homework template": "提取模板", "homework grading": "批改作业", "batch report": "分层报告", "student homework": "学生分析", illustration: "生成插图", "teacher analysis": "兼容教师分析", "student analysis": "兼容学生分析" };
-const TASKS = { teacher_batch: "教师批次", student_homework: "学生作业", teacher_illustration: "教师插图", legacy: "兼容入口" };
+const TASKS = { teacher_batch: "教师批次", student_homework: "学生作业", student_stage_review: "学生阶段复盘", teacher_illustration: "教师插图", legacy: "兼容入口" };
 const count = (value) => value == null ? "未返回" : value.toLocaleString("zh-CN");
 const money = (value) => new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 4, maximumFractionDigits: 6 }).format(value / 1e9);
 function Cost({ row }) {

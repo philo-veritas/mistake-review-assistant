@@ -1,18 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { BookOpenCheck, Check, Download, FileImage, House, Image, LoaderCircle, Plus, RefreshCw, Trash2, Upload, LogOut } from "lucide-react";
 import { compressedDataUrl } from "./imageCompression.js";
-import { mathMarkup } from "./math.js";
 import { TIERS, optionLabel, downloadReport } from "./worksheetExport.js";
+import MathText from "./StudentMathText.jsx";
+import StudentStageReview from "./StudentStageReview.jsx";
 import "./student.css";
 
 const LABELS = { analyzing: "分析中", illustrating: "配图中", ready: "已完成", failed: "分析失败", illustration_failed: "配图失败" };
 const ANSWERS = { correct: "正确", wrong: "错误", unanswered: "未作答", unreadable: "未判读" };
 const GRADES = ["一年级", "二年级", "三年级", "四年级", "五年级", "六年级", "初一", "初二", "初三", "高一", "高二", "高三"];
+const SUBJECTS = ["数学", "语文", "英语", "科学", "物理", "化学", "生物"];
 const DEFAULT_META = { subject: "数学", grade: "六年级", homework_topic: "" };
 const API = "/api/student/homework";
 
-function MathText({ children }) {
-  return <span className="student-math" dangerouslySetInnerHTML={{ __html: mathMarkup(children) }} />;
+function readPage() {
+  const query = new URLSearchParams(location.search);
+  const stage = query.get("view") === "stage-review";
+  return {
+    id: stage ? null : query.get("id"), stage,
+    question: Number(query.get("question")) || null, fromStage: query.get("from") === "stage-review",
+  };
 }
 
 async function request(path, body) {
@@ -53,7 +60,9 @@ function Practice({ report, tier, onTier }) {
 
 export default function StudentApp({ currentUser, onLogout }) {
   useEffect(() => { document.title = "学生作业本 · 错题分层作业"; }, []);
-  const [activeId, setActiveId] = useState(() => new URLSearchParams(location.search).get("id"));
+  const [page, setPage] = useState(readPage);
+  const { id: activeId, stage, question, fromStage } = page;
+  const [originalsOpen, setOriginalsOpen] = useState(() => Boolean(question));
   const [work, setWork] = useState(null);
   const [recent, setRecent] = useState([]);
   const [files, setFiles] = useState([]);
@@ -67,6 +76,7 @@ export default function StudentApp({ currentUser, onLogout }) {
   const [exporting, setExporting] = useState(null);
   const [refresh, setRefresh] = useState(0);
   const fileInput = useRef(null);
+  const originalTarget = useRef(null);
   const urls = useRef(new Set());
   const actionLock = useRef(false);
   const current = work?.id === activeId ? work : null;
@@ -93,7 +103,14 @@ export default function StudentApp({ currentUser, onLogout }) {
   }, [activeId, current?.status, refresh]);
 
   useEffect(() => {
-    const changed = () => { setActiveId(new URLSearchParams(location.search).get("id")); setError(""); clearFiles(); };
+    const changed = () => {
+      const next = readPage();
+      setPage(next);
+      setOriginalsOpen(Boolean(next.question));
+      setError("");
+      setLoadError("");
+      clearFiles();
+    };
     window.addEventListener("popstate", changed);
     return () => window.removeEventListener("popstate", changed);
   }, []);
@@ -118,19 +135,37 @@ export default function StudentApp({ currentUser, onLogout }) {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [activeId, refresh]);
 
-  function navigate(id, resetFiles = true) {
+  useEffect(() => {
+    if (!stage && question && report) originalTarget.current?.focus();
+  }, [stage, activeId, question, Boolean(report)]);
+
+  function moveTo(next, replace = false) {
+    const url = new URL(location.href);
+    for (const [name, value] of Object.entries({
+      id: next.id, view: next.stage && "stage-review", question: next.question, from: next.fromStage && "stage-review",
+    })) {
+      if (value) url.searchParams.set(name, value); else url.searchParams.delete(name);
+    }
+    if (replace) history.replaceState(null, "", url);
+    else history.pushState(null, "", url);
+    setPage(next);
+    setOriginalsOpen(Boolean(next.question));
+  }
+
+  function navigate(id, options = {}) {
     if (busy || exporting !== null) return;
-    if (resetFiles) clearFiles();
-    setActiveId(id);
+    if (id || !stage) clearFiles();
+    moveTo({ id, ...options });
     setRefresh((value) => value + 1);
     setWork(null);
     setTier("A");
     setError("");
     setLoadError("");
     if (!id) setMeta(DEFAULT_META);
-    const url = new URL(location.href);
-    if (id) url.searchParams.set("id", id); else url.searchParams.delete("id");
-    history.pushState(null, "", url);
+  }
+
+  function navigateStage() {
+    if (!stage && !busy && exporting === null) moveTo({ stage: true });
   }
 
   function addFiles(selected) {
@@ -163,8 +198,7 @@ export default function StudentApp({ currentUser, onLogout }) {
       }
       setProgress("正在上传作业");
       const data = await request(API, { meta, files: images, ...(current?.status === "failed" ? { retry_id: current.id } : {}) });
-      setWork(data); setActiveId(data.id); setTier("A");
-      const url = new URL(location.href); url.searchParams.set("id", data.id); history.replaceState(null, "", url);
+      setWork(data); moveTo({ id: data.id }, true); setTier("A");
       setRefresh((value) => value + 1);
     } catch (exc) { setError(exc.message); }
     finally { actionLock.current = false; setBusy(false); setProgress(""); }
@@ -190,16 +224,26 @@ export default function StudentApp({ currentUser, onLogout }) {
 
   const illustrated = report ? Object.values(report.layered_homework).flatMap((layer) => layer.questions).filter((q) => q.illustration_required) : [];
   return <div className="student-shell">
-    <header className="student-topbar"><a className="brand student-brand" href="/student"><span className="brand-mark"><BookOpenCheck size={22} /></span><span><strong>错题分层作业</strong><small>学生作业本</small></span></a><div className="student-top-actions"><span className="account-name">{currentUser?.username}</span><button className="student-teacher-link" onClick={onLogout}><LogOut size={15} />退出</button><a className="student-teacher-link" href="/"><House size={15} />返回首页</a></div></header>
-    <div className="student-layout">
+    <header className="student-topbar student-workspace-topbar">
+      <a className="brand student-brand" href="/student"><span className="brand-mark"><BookOpenCheck size={22} /></span><span><strong>错题分层作业</strong><small>学生作业本</small></span></a>
+      <nav className="student-workspace-nav" aria-label="学生作业本">
+        <button type="button" aria-current={!stage && !fromStage ? "page" : undefined} disabled={busy || exporting !== null} onClick={() => { if (stage || fromStage) navigate(null); }}>我的作业</button>
+        <button type="button" aria-current={stage || fromStage ? "page" : undefined} disabled={busy || exporting !== null} onClick={navigateStage}>阶段复盘</button>
+      </nav>
+      <div className="student-top-actions"><span className="account-name">{currentUser?.username}</span><button className="student-teacher-link" onClick={onLogout}><LogOut size={15} />退出</button><a className="student-teacher-link" href="/"><House size={15} />返回首页</a></div>
+    </header>
+    <StudentStageReview active={stage} grades={GRADES} subjects={SUBJECTS} defaults={DEFAULT_META}
+      openWork={(id, question) => navigate(id, { fromStage: true, question })} />
+    {!stage && <div className="student-layout">
       <main className="student-main">
+        {fromStage && <button className="student-stage-link student-stage-back" onClick={navigateStage}>返回阶段复盘</button>}
         <div className="student-page-heading"><div><span className="student-eyebrow">{report ? `${report.class_info.grade} · ${report.class_info.subject}` : "单次作业"}</span><h1>{report?.homework_topic || "我的作业"}</h1></div>{activeId && <button className="secondary" disabled={busy || exporting !== null} onClick={() => navigate(null)}><Plus size={16} />新作业</button>}</div>
         <ol className="student-steps" aria-label="作业进度">{["上传作业", "作业分析", "分层练习", "导出"].map((label, index) => <li key={label} className={index === (uploading ? 0 : !report ? 1 : current.status !== "ready" ? 2 : 3) ? "active" : ""}><span>{String(index + 1).padStart(2, "0")}</span>{label}</li>)}</ol>
         {error && <div className="student-error" role="alert">{error}</div>}
         {loadError && <div className="student-error" role="alert"><span>{loadError}</span><button className="secondary" onClick={() => setRefresh((value) => value + 1)}><RefreshCw size={15} />重试读取</button></div>}
         {current?.error && <div className="student-error" role="alert"><span>{current.error}</span>{current.status === "illustration_failed" && <button className="secondary" disabled={busy} onClick={retryImages}><RefreshCw className={busy ? "spin" : ""} size={15} />重试配图</button>}</div>}
         {uploading && <form className="student-upload" onSubmit={analyze}>
-          <div className="student-fields"><label>年级<select value={meta.grade} disabled={busy} onChange={(event) => setMeta({ ...meta, grade: event.target.value })}>{GRADES.map((grade) => <option key={grade}>{grade}</option>)}</select></label><label>学科<select value={meta.subject} disabled={busy} onChange={(event) => setMeta({ ...meta, subject: event.target.value })}>{["数学", "语文", "英语", "科学", "物理", "化学", "生物"].map((subject) => <option key={subject}>{subject}</option>)}</select></label><label className="student-topic">作业主题（选填）<input value={meta.homework_topic} maxLength={240} disabled={busy} placeholder="自动识别" onChange={(event) => setMeta({ ...meta, homework_topic: event.target.value })} /></label></div>
+          <div className="student-fields"><label>年级<select value={meta.grade} disabled={busy} onChange={(event) => setMeta({ ...meta, grade: event.target.value })}>{GRADES.map((grade) => <option key={grade}>{grade}</option>)}</select></label><label>学科<select value={meta.subject} disabled={busy} onChange={(event) => setMeta({ ...meta, subject: event.target.value })}>{SUBJECTS.map((subject) => <option key={subject}>{subject}</option>)}</select></label><label className="student-topic">作业主题（选填）<input value={meta.homework_topic} maxLength={240} disabled={busy} placeholder="自动识别" onChange={(event) => setMeta({ ...meta, homework_topic: event.target.value })} /></label></div>
           <div className="student-upload-zone" onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); addFiles(event.dataTransfer.files); }}><FileImage size={34} /><strong>本次作业图片</strong><span>同一份作业 · {files.length}/6 页</span><button type="button" className="secondary" disabled={busy || files.length >= 6} onClick={() => fileInput.current.click()}><Plus size={16} />选择作业图片</button><input ref={fileInput} type="file" multiple accept="image/jpeg,image/png,image/webp" aria-label="作业图片" hidden onChange={(event) => { addFiles(event.target.files); event.target.value = ""; }} /></div>
           {files.length > 0 && <ol className="student-files">{files.map((item, index) => <li key={item.id}><img src={item.preview} alt={`作业第 ${index + 1} 页`} /><div><strong>第 {index + 1} 页</strong><span>{item.file.name}</span></div><button type="button" className="close-button" title={`移除第 ${index + 1} 页`} aria-label={`移除第 ${index + 1} 页`} disabled={busy} onClick={() => { URL.revokeObjectURL(item.preview); urls.current.delete(item.preview); setFiles((previous) => previous.filter((file) => file.id !== item.id)); }}><Trash2 size={16} /></button></li>)}</ol>}
           <div className="student-upload-footer"><span role="status">{progress || (files.length ? `已选择 ${files.length} 页` : "尚未选择图片")}</span><button className="primary" disabled={busy || !files.length}>{busy ? <LoaderCircle className="spin" size={17} /> : <Upload size={17} />}{current?.status === "failed" ? "重新分析" : "开始分析"}</button></div>
@@ -208,7 +252,17 @@ export default function StudentApp({ currentUser, onLogout }) {
         {current?.status === "analyzing" && <div className="student-processing" role="status"><LoaderCircle className="spin" size={30} /><h2>正在分析本次作业</h2><p>{current.image_count} 页作业已上传</p></div>}
         {report && <>
           <section className="student-analysis"><div className="student-section-heading"><h2>本次作业分析</h2><span>{report.original_questions.length} 道原题</span></div><p className="student-summary"><MathText>{report.summary}</MathText></p><div className="student-counts">{Object.entries(ANSWERS).map(([key, label]) => <div key={key} className={key}><strong>{report.counts[key]}</strong><span>{label}</span></div>)}</div>
-            <details className="student-originals"><summary>逐题分析</summary><ol>{report.original_questions.map((question, index) => <li key={index}><div className="student-original-heading"><b>第 {index + 1} 题</b><span className={`student-result ${question.status}`}>{ANSWERS[question.status]}</span></div><p><MathText>{question.question_content}</MathText></p><p className="student-own-answer">你的答案：<MathText>{question.student_answer || "未识别到作答"}</MathText></p><p>参考答案：<MathText>{question.reference_answer || "暂无法可靠判断"}</MathText></p><p><MathText>{question.explanation}</MathText></p></li>)}</ol></details>
+            <details className="student-originals" open={originalsOpen} onToggle={(event) => setOriginalsOpen(event.currentTarget.open)}>
+              <summary>逐题分析</summary>
+              <ol>{report.original_questions.map((original, index) => <li key={index}
+                ref={question === index + 1 ? originalTarget : null} tabIndex={question === index + 1 ? -1 : undefined}>
+                <div className="student-original-heading"><b>第 {index + 1} 题</b><span className={`student-result ${original.status}`}>{ANSWERS[original.status]}</span></div>
+                <p><MathText>{original.question_content}</MathText></p>
+                <p className="student-own-answer">你的答案：<MathText>{original.student_answer || "未识别到作答"}</MathText></p>
+                <p>参考答案：<MathText>{original.reference_answer || "暂无法可靠判断"}</MathText></p>
+                <p><MathText>{original.explanation}</MathText></p>
+              </li>)}</ol>
+            </details>
           </section>
           <section className="student-suggestions"><h2>接下来练什么</h2><ol>{report.learning_suggestions.map((suggestion, index) => <li key={index}><MathText>{suggestion}</MathText></li>)}</ol></section>
           {current.status === "illustrating" && <div className="student-image-progress" role="status"><LoaderCircle className="spin" size={17} /><span>题目配图 {illustrated.filter((q) => q.illustration_url).length}/{illustrated.length}</span></div>}
@@ -217,6 +271,6 @@ export default function StudentApp({ currentUser, onLogout }) {
         </>}
       </main>
       <aside className="student-history" aria-label="作业记录"><div className="student-section-heading"><h2>作业记录</h2><button className="close-button" title="刷新作业记录" aria-label="刷新作业记录" onClick={() => setRefresh((value) => value + 1)}><RefreshCw size={15} /></button></div>{historyError ? <p role="alert">{historyError}</p> : recent.length === 0 ? <p className="student-history-empty">暂无作业记录</p> : <nav>{recent.map((item) => <button key={item.id} aria-current={activeId === item.id ? "page" : undefined} disabled={busy || exporting !== null} onClick={() => navigate(item.id)}><strong>{item.homework_topic}</strong><span>{item.meta.grade} · {item.meta.subject}</span><small><span className={`student-history-status ${item.status}`}>{LABELS[item.status]}</span>{new Date(item.created_at).toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" })}</small></button>)}</nav>}</aside>
-    </div>
+    </div>}
   </div>;
 }

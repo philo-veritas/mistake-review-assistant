@@ -145,6 +145,14 @@ python3.12 manage_accounts.py create admin1 --type admin
 
 学生接口：`GET/POST /api/student/homework`、`GET /api/student/homework/{id}`、`POST /api/student/homework/{id}/retry-illustrations`、`POST /api/student/homework/{id}/pdf`。创建请求为 `{meta,files:[{url}]}`，返回 202 和任务编号；分析失败可在同一创建请求中附加 `retry_id`。上传请求体最多 10 MiB。
 
+### 阶段复盘
+
+在「阶段复盘」中选择年级、学科和起止日期。日期按 UTC+8 的提交日期计算，包含起止日。至少需要 3 份有可判读原题的作业，每份计一次，配图状态不影响统计。正确率按正确题数除以可判读题数计算，其中未作答计入分母。知识点在至少两份作业中判错时显示为反复出错。
+
+「生成 AI 复盘」按需使用当前分析模型对照多份作业的错题文本，每条诊断可回看至少两份作业的原题。生成失败时仍可查看统计并重试。复盘结果保留在当前页面，重新加载或重新查询后可再次生成。
+
+汇总和生成分别使用 `GET`、`POST /api/student/stage-review`，查询参数为 `grade`、`subject`、`from`、`to`，日期格式为 `YYYY-MM-DD`。生成请求携带 `X-Requested-With: student-stage-review`。
+
 ## 部署与数据
 
 首次部署到自己的机器，使用 [通用部署指南](docs/DEPLOYMENT.md)。阿里云新加坡服务器与现有网站共用 Nginx 的历史部署方式、Let’s Encrypt 续期及维护命令，见 [部署记录](deploy/README.md)。仓库 `compose.yaml` 依赖该服务器的外部网络且不发布主机端口，不适合在新机器上直接照搬。

@@ -67,6 +67,30 @@ async def list_work(user_id: str | None = None) -> list[dict[str, Any]]:
     return await asyncio.to_thread(operation)
 
 
+async def list_stage_work(user_id: str, grade: str, subject: str, start: str, end: str) -> list[dict[str, Any]]:
+    def operation() -> list[dict[str, Any]]:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                """
+                SELECT id, created_at,
+                       COALESCE(NULLIF(json_extract(work_json, '$.report.homework_topic'), ''),
+                                NULLIF(json_extract(work_json, '$.meta.homework_topic'), ''), '本次作业') AS title,
+                       json_extract(work_json, '$.report.original_questions') AS questions
+                FROM student_homework
+                WHERE created_at >= ? AND created_at <= ?
+                  AND json_extract(work_json, '$.user_id') = ?
+                  AND json_extract(work_json, '$.meta.grade') = ?
+                  AND json_extract(work_json, '$.meta.subject') = ?
+                  AND json_type(work_json, '$.report.original_questions') = 'array'
+                ORDER BY created_at DESC, id DESC
+                """,
+                (start, end, user_id, grade, subject),
+            )
+            return [{**dict(row), "questions": json.loads(row["questions"])} for row in rows]
+
+    return await asyncio.to_thread(operation)
+
+
 async def recover_interrupted() -> None:
     def operation() -> None:
         with closing(_connect()) as conn, conn:

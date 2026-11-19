@@ -38,6 +38,7 @@ import auth
 import ai_usage
 from batch_analysis import router as batch_router
 from student_api import router as student_router
+from student_stage_review import router as stage_review_router
 from admin_api import router as admin_router
 from pdf_export import router as pdf_router
 from app_logging import RequestLoggingMiddleware, configure_logging, log_event
@@ -85,6 +86,7 @@ app.add_middleware(RequestLoggingMiddleware)
 app.include_router(batch_router)
 app.include_router(pdf_router)
 app.include_router(student_router)
+app.include_router(stage_review_router)
 app.include_router(admin_router)
 
 app.mount(

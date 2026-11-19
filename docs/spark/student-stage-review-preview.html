@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>阶段复盘 · 学生作业本 UI 稿</title>
+  <style>
+    :root {
+      --canvas: #f4f6f8;
+      --paper: #fff;
+      --ink: #18232d;
+      --muted: #586977;
+      --line: #dde4e8;
+      --blue: #315bd6;
+      --blue-soft: #edf3ff;
+      --mint: #398e77;
+      --mint-ink: #256b57;
+      --mint-soft: #eaf7f2;
+      --coral: #c76657;
+      --coral-ink: #a04335;
+      --gold: #c49a49;
+      --unknown: #a5b2bd;
+      font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--ink);
+      background: var(--canvas);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    h1, h2, h3, p { margin: 0; }
+    h1 { font: 600 30px/1.4 "Noto Serif SC", "Songti SC", "SimSun", serif; }
+    h2 { font-size: 18px; line-height: 1.5; }
+    button, select, input { font: inherit; color: inherit; }
+    button, summary, select, input[type="date"] { cursor: pointer; }
+    button { border: 0; background: none; }
+    [hidden] { display: none !important; }
+    :focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+    ::selection { background: #d8e3ff; }
+    .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+    .topbar { background: var(--paper); border-bottom: 1px solid var(--line); }
+    .top-inner { max-width: 1248px; min-height: 74px; margin: auto; padding: 0 24px; display: flex; align-items: center; gap: 46px; }
+    .brand { display: flex; align-items: center; gap: 11px; flex: none; }
+    .brand-mark { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 8px; background: var(--mint); color: white; }
+    .brand-mark .icon { width: 22px; height: 22px; }
+    .brand strong { display: block; font: 600 18px/1.3 "Noto Serif SC", "Songti SC", serif; }
+    .brand small, .mock-label { color: var(--muted); font-size: 12px; }
+    .mock-label { margin-left: auto; white-space: nowrap; }
+    .navigation { align-self: stretch; display: flex; gap: 24px; align-items: stretch; }
+    .navigation button { padding: 1px 2px 0; border-bottom: 2px solid transparent; color: var(--muted); white-space: nowrap; }
+    .navigation button[aria-current="page"] { border-bottom-color: var(--blue); color: var(--blue); font-weight: 600; }
+    .navigation button:hover { color: var(--blue); }
+    .layout { max-width: 1248px; padding: 35px 24px 52px; margin: auto; display: grid; grid-template-columns: minmax(0, 1fr) 232px; gap: 40px; align-items: start; }
+    main, aside { min-width: 0; }
+    .page-heading { margin-bottom: 22px; }
+    .page-heading p { margin-top: 6px; color: var(--muted); }
+    .filter { border: 1px solid var(--line); border-radius: 8px; background: var(--paper); padding: 17px 18px 14px; }
+    .filter-fields { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, .9fr) repeat(2, minmax(0, 1.25fr)) auto; align-items: end; gap: 12px; }
+    .filter label { display: grid; gap: 6px; min-width: 0; color: #41515e; font-size: 13px; }
+    .filter input, .filter select { box-sizing: border-box; width: 100%; min-width: 0; min-height: 42px; padding: 6px 9px; border: 1px solid #c8d3da; border-radius: 6px; background: var(--paper); color: var(--ink); font-size: 14px; font-variant-numeric: tabular-nums; }
+    .filter input::-webkit-date-and-time-value { text-align: left; }
+    .filter-note, .range-error { margin-top: 9px; font-size: 12px; color: var(--muted); }
+    .range-error { color: var(--coral-ink); }
+    .button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 42px; padding: 8px 13px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font-weight: 600; white-space: nowrap; }
+    .button:hover { border-color: var(--blue); color: var(--blue); }
+    .primary { background: var(--blue); border-color: var(--blue); color: white; }
+    .primary:hover { background: #244abc; color: white; }
+    .text-button { display: inline-flex; align-items: center; gap: 5px; padding: 0; min-height: 36px; color: var(--blue); font-weight: 600; text-align: left; }
+    .text-button:hover { text-decoration: underline; text-underline-offset: 3px; }
+    .text-button .icon { width: 15px; height: 15px; }
+    .overview, .topics { margin-top: 28px; }
+    .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 14px; flex-wrap: wrap; }
+    .section-head p { color: var(--muted); font-size: 13px; }
+    .overview-inner { margin-top: 12px; padding: 18px 20px; border: 1px solid var(--line); border-radius: 8px; display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 22px; align-items: center; background: var(--paper); }
+    .accuracy { font-size: 13px; color: var(--muted); }
+    .accuracy strong { display: block; font-size: 33px; font-weight: 650; line-height: 1.16; letter-spacing: -.035em; color: var(--mint-ink); font-variant-numeric: tabular-nums; }
+    .accuracy small { color: var(--muted); font-size: 12px; }
+    .breakdown { padding-left: 22px; border-left: 1px solid var(--line); }
+    .answer-bar { display: flex; gap: 3px; height: 10px; border-radius: 3px; overflow: hidden; background: var(--canvas); }
+    .answer-bar span { min-width: 0; }
+    .correct { --segment: var(--mint); }
+    .wrong { --segment: var(--coral); }
+    .unanswered { --segment: var(--gold); }
+    .unreadable { --segment: var(--unknown); }
+    .answer-bar span, .dot { background: var(--segment); }
+    .answer-key { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 12px; padding: 0; list-style: none; margin: 11px 0 0; }
+    .answer-key li { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 13px; white-space: nowrap; }
+    .answer-key strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+    .dot { width: 8px; height: 8px; border-radius: 2px; flex: none; }
+    .priority { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 12px; align-items: center; margin-top: 20px; padding: 14px 17px; background: var(--mint-soft); border: 1px solid #d4e8e1; border-radius: 8px; }
+    .priority-mark { display: grid; place-items: center; width: 34px; height: 34px; color: var(--mint-ink); background: #d8eee5; border-radius: 6px; align-self: start; }
+    .priority h2 { color: #214839; font-size: 16px; }
+    .priority p { margin-top: 4px; color: #38574c; font-size: 13px; }
+    .topic-list { margin-top: 11px; border-top: 1px solid var(--line); }
+    .topic-list details { border-bottom: 1px solid var(--line); }
+    .topic-list summary { list-style: none; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 16px; padding: 11px 4px; min-height: 55px; }
+    .topic-list summary::-webkit-details-marker { display: none; }
+    .topic-list summary:hover { background: #eaf0f5; }
+    .topic-name { font-weight: 650; }
+    .topic-count { color: var(--muted); font-size: 13px; }
+    .topic-toggle { color: var(--blue); display: inline-flex; align-items: center; gap: 4px; font-size: 13px; }
+    .topic-toggle .icon { width: 16px; height: 16px; }
+    .topic-toggle .collapse, details[open] .topic-toggle .expand { display: none; }
+    details[open] .topic-toggle .collapse { display: inline; }
+    details[open] .topic-toggle .icon { transform: rotate(180deg); }
+    .evidence { list-style: none; margin: 0 0 10px; padding: 0 10px; border-radius: 6px; background: var(--paper); }
+    .evidence li + li { border-top: 1px solid var(--line); }
+    .evidence button { width: 100%; justify-content: space-between; min-height: 42px; padding: 8px 2px; }
+    .evidence small { flex: none; color: var(--muted); font-size: 12px; font-weight: 400; }
+    .no-pattern { color: var(--muted); padding: 14px 0; }
+    .records { border-left: 1px solid var(--line); padding-left: 22px; }
+    .records h2 { font-size: 15px; }
+    .records .section-head p { font-size: 12px; }
+    .record-list { padding: 0; margin: 10px 0 0; list-style: none; }
+    .record-list li + li { border-top: 1px solid var(--line); }
+    .record-list button { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; text-align: left; align-items: center; gap: 3px 6px; padding: 11px 3px; }
+    .record-list button:hover { color: var(--blue); background: var(--paper); }
+    .record-list button strong { font-weight: 600; overflow-wrap: anywhere; }
+    .record-list button small { grid-column: 1; color: var(--muted); font-size: 12px; }
+    .record-list button .icon { grid-column: 2; grid-row: 1 / 3; width: 15px; color: var(--muted); }
+    .gate { margin-top: 26px; padding: 24px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+    .gate-progress { display: flex; gap: 5px; width: 108px; margin: 12px 0 10px; }
+    .gate-progress span { flex: 1; height: 5px; border-radius: 2px; background: var(--line); }
+    .gate-progress .filled { background: var(--mint); }
+    .gate p { color: var(--muted); }
+    .gate .button { margin-top: 17px; }
+    .back { margin: -3px 0 11px; }
+    .record-detail { display: grid; gap: 13px; }
+    .question { padding: 17px 19px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+    .question h2 { font-size: 15px; }
+    .question h2 span { color: var(--coral-ink); font-size: 12px; font-weight: 600; margin-left: 8px; }
+    .question p { margin-top: 8px; }
+    .question .answer { color: var(--muted); }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    @media (max-width: 940px) {
+      .layout { grid-template-columns: minmax(0, 1fr); gap: 28px; max-width: 780px; }
+      .records { border-left: 0; border-top: 1px solid var(--line); padding: 16px 0 0; }
+    }
+    @media (max-width: 590px) {
+      .top-inner { min-height: 0; padding: 13px 16px 0; display: grid; grid-template-columns: 1fr auto; gap: 5px 8px; }
+      .brand strong { font-size: 16px; }
+      .brand small, .mock-label { font-size: 11px; }
+      .mock-label { grid-column: 2; grid-row: 1; }
+      .navigation { min-height: 43px; grid-column: 1 / -1; }
+      .layout { padding: 22px 16px 34px; }
+      h1 { font-size: 26px; }
+      .page-heading { margin-bottom: 16px; }
+      .filter { padding: 13px; }
+      .filter-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 10px; }
+      .filter-fields .button { grid-column: 1 / -1; }
+      .filter input, .filter select { font-size: 16px; }
+      .overview, .topics, .gate { margin-top: 22px; }
+      .overview-inner { grid-template-columns: 1fr; gap: 12px; padding: 14px; }
+      .accuracy { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 7px; }
+      .accuracy strong { font-size: 27px; }
+      .accuracy small { width: 100%; }
+      .breakdown { padding-left: 0; border-left: 0; }
+      .answer-key { gap: 5px 6px; }
+      .answer-key li { font-size: 12px; gap: 4px; }
+      .dot { width: 6px; height: 6px; }
+      .priority { grid-template-columns: 30px minmax(0, 1fr); padding: 12px; margin-top: 14px; gap: 5px 9px; }
+      .priority-mark { width: 30px; height: 30px; grid-row: 1 / 3; }
+      .priority > .text-button { grid-column: 2; justify-self: start; min-height: 42px; }
+      .topic-list summary { grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; padding: 10px 2px; }
+      .topic-toggle { grid-column: 2; grid-row: 1 / 3; }
+      .topic-count { grid-column: 1; font-size: 12px; }
+      .evidence button { flex-wrap: wrap; gap: 0 6px; }
+      .gate { padding: 18px; }
+    }
+  </style>
+</head>
+<body>
+  <svg aria-hidden="true" width="0" height="0" style="position:absolute">
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 7v14M3 18V5a1 1 0 0 1 1-1h4a4 4 0 0 1 4 4 4 4 0 0 1 4-4h4a1 1 0 0 1 1 1v2m0 8v3a1 1 0 0 1-1 1h-5a3 3 0 0 0-3 2 3 3 0 0 0-3-2H4a1 1 0 0 1-1-1"/><path d="m16 11 2 2 4-4"/></symbol>
+    <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7m-7 7h14"/></symbol>
+  </svg>
+  <header class="topbar">
+    <div class="top-inner">
+      <div class="brand">
+        <span class="brand-mark"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg></span>
+        <span><strong>错题分层作业</strong><small>学生作业本</small></span>
+      </div>
+      <nav class="navigation" aria-label="学生作业本">
+        <button id="home-tab" type="button">我的作业</button>
+        <button id="stage-tab" type="button" aria-current="page">阶段复盘</button>
+      </nav>
+      <span class="mock-label">UI 稿 · 示例数据</span>
+    </div>
+  </header>
+  <div class="layout">
+    <main>
+      <div id="stage-view">
+        <header class="page-heading">
+          <h1>阶段复盘</h1>
+          <p>选择一段时间，看看哪些错题值得再做一遍。</p>
+        </header>
+        <form class="filter" aria-label="复盘范围" aria-describedby="filter-note">
+          <div class="filter-fields">
+            <label>年级<select id="grade"><option>五年级</option><option selected>六年级</option><option>初一</option></select></label>
+            <label>学科<select id="subject"><option>数学</option><option>语文</option><option>英语</option></select></label>
+            <label>开始日期<input type="date" id="from" value="2026-11-01" required></label>
+            <label>结束日期<input type="date" id="to" value="2026-11-18" required></label>
+            <button class="button primary" type="submit">查看复盘</button>
+          </div>
+          <p class="filter-note" id="filter-note">按作业提交日期统计，至少需要 3 份有效作业。</p>
+          <p class="range-error" id="range-error" role="alert" hidden></p>
+        </form>
+        <p class="sr-only" id="announcement" role="status"></p>
+        <div id="result"></div>
+      </div>
+      <div id="home-view" hidden>
+        <header class="page-heading"><h1 tabindex="-1">我的作业</h1><p>查看每份作业的分析和错题。</p></header>
+        <ul class="record-list" id="all-records"></ul>
+      </div>
+      <div id="detail-view" hidden></div>
+    </main>
+    <aside class="records" id="records" aria-labelledby="records-title">
+      <div class="section-head"><h2 id="records-title">范围内作业</h2><p id="record-count"></p></div>
+      <ul class="record-list" id="record-list"></ul>
+      <p id="no-records" class="no-pattern" hidden>这段时间没有有效作业。</p>
+    </aside>
+  </div>
+  <script>
+    const outcomes = [
+      ["correct", "正确"], ["wrong", "错误"], ["unanswered", "未作答"], ["unreadable", "未判读"],
+    ];
+    const homework = [
+      { id: "nov17", date: "2026-11-17", title: "单位换算与应用", correct: 8, unanswered: 1, unreadable: 0, wrong: [
+        { number: 2, topic: "单位换算", stem: "3.5 米等于多少厘米？", answer: "35 厘米", expected: "350 厘米", note: "1 米等于 100 厘米，3.5 要乘 100。" },
+        { number: 5, topic: "单位换算", stem: "0.8 千克等于多少克？", answer: "80 克", expected: "800 克", note: "千克换成克要乘 1000。" },
+      ] },
+      { id: "nov13", date: "2026-11-13", title: "数学周练", correct: 8, unanswered: 1, unreadable: 1, wrong: [
+        { number: 4, topic: "分数除法", stem: "计算 5/8 ÷ 5/12。", answer: "25/96", expected: "3/2", note: "除以 5/12，相当于乘 12/5。" },
+      ] },
+      { id: "nov10", date: "2026-11-10", title: "分数除法应用题", correct: 7, unanswered: 0, unreadable: 1, wrong: [
+        { number: 3, topic: "分数除法", stem: "一瓶果汁有 3/4 升，每杯倒 1/8 升。可以倒满几杯？", answer: "3/32 杯", expected: "6 杯", note: "求 3/4 里有几个 1/8，用 3/4 ÷ 1/8。把除以 1/8 改写为乘 8。" },
+        { number: 6, topic: "分数除法", stem: "计算 2/3 ÷ 4/5。", answer: "8/15", expected: "5/6", note: "只把除数 4/5 取倒数，再相乘并约分。" },
+      ] },
+      { id: "nov06", date: "2026-11-06", title: "单位换算练习", correct: 7, unanswered: 1, unreadable: 1, wrong: [
+        { number: 2, topic: "单位换算", stem: "2.4 千米等于多少米？", answer: "240 米", expected: "2400 米", note: "1 千米等于 1000 米，2.4 要乘 1000。" },
+      ] },
+      { id: "nov03", date: "2026-11-03", title: "分数除法基础", correct: 8, unanswered: 0, unreadable: 0, wrong: [
+        { number: 3, topic: "分数除法", stem: "计算 5/6 ÷ 1/3。", answer: "5/18", expected: "5/2", note: "除以 1/3，相当于乘 3。" },
+      ] },
+    ].map((work) => ({ ...work, grade: "六年级", subject: "数学" }));
+
+    const minimum = 3;
+    const byId = (id) => document.getElementById(id);
+    const icon = (name) => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+    const dateName = (date) => {
+      const [, month, day] = date.split("-");
+      return `${Number(month)} 月 ${Number(day)} 日`;
+    };
+    const questionCount = (work) => work.correct + work.wrong.length + work.unanswered + work.unreadable;
+    let selectedView = "stage";
+
+    function recordMarkup(work) {
+      return `<li><button type="button" data-work="${work.id}"><strong>${work.title}</strong><small>${dateName(work.date)} · ${questionCount(work)} 道原题</small>${icon("right")}</button></li>`;
+    }
+
+    function setView(view) {
+      for (const name of ["stage", "home", "detail"]) byId(`${name}-view`).hidden = name !== view;
+      byId("records").hidden = view !== "stage";
+      for (const name of ["stage", "home"]) {
+        if (name === selectedView) byId(`${name}-tab`).setAttribute("aria-current", "page");
+        else byId(`${name}-tab`).removeAttribute("aria-current");
+      }
+    }
+
+    function openWork(work, number) {
+      const questions = number ? work.wrong.filter((item) => item.number === number) : work.wrong;
+      byId("detail-view").innerHTML = `
+        <button type="button" class="text-button back" data-back>${icon("back")} 返回${selectedView === "stage" ? "阶段复盘" : "我的作业"}</button>
+        <header class="page-heading"><h1 tabindex="-1">${work.title}</h1><p>${work.grade} · ${work.subject} · ${dateName(work.date)} · 错题回看</p></header>
+        <div class="record-detail">
+          ${questions.map((question) => `<article class="question"><h2>第 ${question.number} 题 <span>错误 · ${question.topic}</span></h2><p>${question.stem}</p><p class="answer">你的答案　${question.answer}</p><p>参考答案　${question.expected}</p><p>${question.note}</p></article>`).join("")}
+        </div>`;
+      setView("detail");
+      byId("detail-view").querySelector("h1").focus();
+    }
+
+    function summarize(works) {
+      const totals = { correct: 0, wrong: 0, unanswered: 0, unreadable: 0 };
+      const groups = new Map();
+      for (const work of works) {
+        totals.correct += work.correct;
+        totals.wrong += work.wrong.length;
+        totals.unanswered += work.unanswered;
+        totals.unreadable += work.unreadable;
+        for (const question of work.wrong) {
+          if (!groups.has(question.topic)) groups.set(question.topic, { topic: question.topic, works: new Set(), examples: [] });
+          const group = groups.get(question.topic);
+          group.works.add(work.id);
+          group.examples.push({ work, question });
+        }
+      }
+      const recurring = [...groups.values()].filter((group) => group.works.size >= 2)
+        .sort((left, right) => right.works.size - left.works.size || right.examples.length - left.examples.length);
+      return { totals, recurring, total: Object.values(totals).reduce((sum, count) => sum + count, 0) };
+    }
+
+    function overviewMarkup(works) {
+      const { totals, recurring, total } = summarize(works);
+      const gradable = total - totals.unreadable;
+      const accuracy = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 1 }).format(totals.correct / gradable);
+      const top = recurring[0];
+      const example = top?.examples[0];
+      return `
+        <section class="overview" aria-labelledby="overview-title">
+          <div class="section-head"><h2 id="overview-title">作业表现</h2><p>${works.length} 份有效作业 · ${total} 道原题</p></div>
+          <div class="overview-inner">
+            <p class="accuracy">正确率 <strong>${accuracy}</strong><small>${gradable} 道可判读题，含未作答</small></p>
+            <div class="breakdown">
+              <div class="answer-bar" aria-hidden="true">${outcomes.filter(([key]) => totals[key]).map(([key]) => `<span class="${key}" style="flex:${totals[key]}"></span>`).join("")}</div>
+              <ul class="answer-key">${outcomes.map(([key, label]) => `<li><span class="dot ${key}" aria-hidden="true"></span>${label} <strong>${totals[key]}</strong></li>`).join("")}</ul>
+            </div>
+          </div>
+        </section>
+        ${top ? `<section class="priority" aria-labelledby="priority-title">
+          <span class="priority-mark">${icon("target")}</span>
+          <div><h2 id="priority-title">优先复习 · ${top.topic}</h2><p>${top.works.size} 份作业都出现了这类错题。先重做「${example.work.title}」第 ${example.question.number} 题，再做这份作业里的巩固练习。</p></div>
+          <button class="text-button" type="button" data-work="${example.work.id}" data-question="${example.question.number}">查看这道错题 ${icon("right")}</button>
+        </section>` : ""}
+        <section class="topics" aria-labelledby="topics-title">
+          <div class="section-head"><h2 id="topics-title">反复出错的知识点</h2><p>在至少 2 份不同作业中出错</p></div>
+          <div class="topic-list">${recurring.length ? recurring.map((group) => `
+            <details><summary><span class="topic-name">${group.topic}</span><span class="topic-count">${group.works.size} 份作业 · ${group.examples.length} 道错题</span><span class="topic-toggle"><span class="expand">查看错题</span><span class="collapse">收起错题</span> ${icon("down")}</span></summary>
+              <ul class="evidence">${group.examples.map(({ work, question }) => `<li><button class="text-button" type="button" data-work="${work.id}" data-question="${question.number}"><span>${work.title} · 第 ${question.number} 题</span><small>${dateName(work.date)}</small></button></li>`).join("")}</ul>
+            </details>`).join("") : '<p class="no-pattern">这段时间还没有反复出错的知识点。</p>'}</div>
+        </section>`;
+    }
+
+    function gateMarkup(count) {
+      return `<section class="gate" aria-labelledby="gate-title"><h2 id="gate-title">还差 ${minimum - count} 份有效作业</h2>
+        <div class="gate-progress" aria-hidden="true">${Array.from({ length: minimum }, (_, index) => `<span class="${index < count ? 'filled' : ''}"></span>`).join("")}</div>
+        <p>所选日期内有 ${count} 份有效作业。满 ${minimum} 份即可查看阶段复盘。</p>
+        <button class="button" type="button" id="adjust">调整日期</button>
+      </section>`;
+    }
+
+    function renderStage() {
+      const start = byId("from").value;
+      const end = byId("to").value;
+      const grade = byId("grade").value;
+      const subject = byId("subject").value;
+      const invalidRange = start > end;
+      byId("range-error").hidden = !invalidRange;
+      byId("range-error").textContent = invalidRange ? "结束日期应与开始日期相同或更晚。" : "";
+      if (invalidRange) {
+        byId("to").setAttribute("aria-invalid", "true");
+        byId("to").focus();
+        return;
+      }
+      byId("to").removeAttribute("aria-invalid");
+      const works = homework.filter((work) => work.date >= start && work.date <= end && work.grade === grade && work.subject === subject);
+      byId("record-count").textContent = `${works.length} 份`;
+      byId("no-records").hidden = works.length > 0;
+      byId("record-list").innerHTML = works.map(recordMarkup).join("");
+      byId("result").innerHTML = works.length >= minimum ? overviewMarkup(works) : gateMarkup(works.length);
+      byId("announcement").textContent = works.length >= minimum ? `已汇总 ${works.length} 份有效作业。` : `还差 ${minimum - works.length} 份有效作业。`;
+      byId("adjust")?.addEventListener("click", () => byId("from").focus());
+    }
+
+    document.querySelector("form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      renderStage();
+    });
+    document.addEventListener("click", (event) => {
+      const workButton = event.target.closest("button[data-work]");
+      if (workButton) {
+        const work = homework.find((item) => item.id === workButton.dataset.work);
+        openWork(work, Number(workButton.dataset.question));
+      } else if (event.target.closest("button[data-back]")) {
+        setView(selectedView);
+        byId(`${selectedView}-tab`).focus();
+      }
+    });
+    for (const name of ["stage", "home"]) {
+      byId(`${name}-tab`).addEventListener("click", () => {
+        selectedView = name;
+        setView(name);
+      });
+    }
+    const query = new URLSearchParams(location.search);
+    for (const id of ["from", "to"]) {
+      const date = query.get(id);
+      if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) byId(id).value = date;
+    }
+    byId("all-records").innerHTML = homework.map(recordMarkup).join("");
+    renderStage();
+  </script>
+</body>
+</html>

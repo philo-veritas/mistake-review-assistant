@@ -59,6 +59,19 @@ class StudentReport(BaseModel):
     layered_homework: PracticeTiers
 
 
+class StageFinding(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    observation: Text = Field(max_length=400)
+    reason_status: Literal["observed", "uncertain"]
+    next_step: Text = Field(max_length=400)
+    evidence_ids: list[int] = Field(min_length=2, max_length=5)
+
+
+class StudentStageDiagnosis(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    findings: list[StageFinding] = Field(max_length=3)
+
+
 def normalize_student_report(payload: dict[str, Any], context: AnalysisContext) -> dict[str, Any]:
     raw = payload.get("report", payload)
     try:
