@@ -1,0 +1,35 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "border-accent-on-rounded",
+        "value": "*",
+        "files": [
+          "web/src/styles.css"
+        ],
+        "createdAt": "2026-11-19T11:12:00.417Z",
+        "reason": "user confirmed: retain the green, coral, and gold top borders of the three teacher metrics"
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "web/src/styles.css"
+        ],
+        "createdAt": "2026-11-19T11:12:00.441Z",
+        "reason": "user confirmed: retain the green left border of the teacher answer preview"
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "web/src/student.css"
+        ],
+        "createdAt": "2026-11-19T11:12:00.465Z",
+        "reason": "user confirmed: retain the coral left border of the student homework error alert"
+      }
+    ]
+  }
+}
