@@ -10,17 +10,20 @@
 | `auth.py` / `manage_accounts.py` | 密码哈希、Cookie 会话、账号类型和归属校验；命令行管理账号 |
 | `admin_api.py` / `admin_store.py` | 管理员鉴权、同源写入校验、业务账号维护与任务聚合查询 |
 | `batch_analysis.py` / `batch_store.py` | 教师首图模板、分批批改、重试、排除与最终报告落库；进程锁及共享模型名额 |
+| `practice_api.py` / `practice_store.py` | 分层练习回传任务、逐页批改、按学号合并与掌握分析接口 |
 | `student_api.py` / `student_store.py` | 一个人的一次多页作业、后台分析及自动配图、重试和进度恢复 |
 | `case_store.py` | 教师案例、演示数据、审核状态、插图合并及 SQLite 表结构 |
 | `providers/openai_provider.py` | 分析提示词、请求参数、外部服务调用、重试与图片兜底；修改模型行为的主要入口 |
 | `providers/teacher_report.py` | 教师报告结构、A/B/C 语义及字段标准化 |
 | `providers/batch_report.py` | 模板与逐份结果结构校验、逐题统计及报告依据 |
+| `providers/practice_report.py` | 练习答案快照、逐页结果校验、学号合并及知识点掌握与变化计算 |
 | `providers/student_report.py` | 学生原题、建议、分层练习与必要配图字段校验 |
 | `pdf_export.py` | 校验导出请求、限制远程图片来源、按需启动 Chromium 并返回 PDF |
 | `app_logging.py` | 请求关联及脱敏诊断日志、文件轮转 |
 | `db.py` | 早期学生错题与班级错题板存储，不是教师案例表 |
 | `web/src/main.jsx` / `HomePage.jsx` / `AuthGate.jsx` | 路径入口、介绍页、登录和账号类型检查 |
 | `web/src/App.jsx` / `UploadDialog.jsx` | 教师工作台、编辑草稿、审核与批量上传 |
+| `web/src/PracticePanel.jsx` / `PracticeUploadDialog.jsx` | 练习回传上传、核查与知识点掌握面板 |
 | `web/src/StudentApp.jsx` | 学生上传、状态轮询、练习查看及导出 |
 | `web/src/AdminApp.jsx` / `AdminAccountDialog.jsx` | 账号管理、维护确认／表单、个人与全局使用统计 |
 | `web/src/imageCompression.js` | 上传前按尺寸和文件字节数压缩 |
@@ -56,6 +59,7 @@ SQLite 使用 WAL。同步数据库操作通过 `asyncio.to_thread` 等包装进
 | `account_admin_events` | 网页账号创建、停用、启用和改密的操作者、目标、动作与时间 |
 | `analysis_cases` | 教师案例摘要及 `report_json`，审核状态和图片随报告保存 |
 | `analysis_batches` | 模板、任务进度及逐份批改结果，包含用户归属 |
+| `practice_returns` | 练习回传任务：答案快照、名单、阈值及逐页结果，按案例与用户归属 |
 | `student_homework` | 学生单次报告、用户归属、后台分析和配图状态 |
 | `wrong_questions` | 早期错题接口数据，与上述案例不是同一集合 |
 
@@ -117,7 +121,12 @@ SQLite 使用 WAL。同步数据库操作通过 `asyncio.to_thread` 等包装进
 | `PATCH /api/cases/{id}` | `{report,status}`，保存编辑和审核状态 |
 | `POST /api/cases/{id}/questions/{tier}/{index}/illustration` | 为指定题目生成图片，tier 为 A/B/C，index 从 0 开始 |
 | `DELETE /api/cases/{id}/questions/{tier}/{index}/illustration` | 移除图片，并把题目重新标为待审核 |
-| `POST /api/cases/{id}/pdf` | `{html,include_answers}`，返回 `application/pdf` |
+| `POST /api/cases/{id}/pdf` | `{html,include_answers,tier?}`，返回 `application/pdf`；带 `tier` 时导出该层练习卷（不含答案，须全部审核，页眉含学号栏） |
+| `GET /api/cases/{id}/practice` | 可回传状态、回传任务摘要与掌握分析 |
+| `POST /api/cases/{id}/practice-jobs` | `{files:[{name}]}`，201，快照已审核题目为答案 |
+| `GET /api/practice-jobs/{id}` | 回传任务、逐页结果与按学号合并的提交 |
+| `POST /api/practice-jobs/{id}/batch` | `{items:[{id,url,name}]}`，每批最多 4 页 |
+| `PATCH /api/practice-jobs/{id}/items/{item_id}` | `{action:"exclude"}` 或 `{action:"assign_student",student_id}` |
 
 题目位于 `report.layered_homework.{A,B,C}.questions[]`，主要字段是 `question_type`、`question_content`、`options`、`answer`、`analysis`、`knowledge_point`、`difficulty`、`approved`、`teacher_edited` 和可选 `illustration_url`。
 

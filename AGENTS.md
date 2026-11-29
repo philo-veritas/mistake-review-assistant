@@ -17,6 +17,8 @@
 ├── case_store.py        # SQLite 教师案例与审核状态
 ├── batch_analysis.py    # 批量任务路由（每份 1 至 6 页）、并发与重试控制
 ├── batch_store.py       # SQLite 批量任务进度及逐份结果，不存原图
+├── practice_api.py      # 分层练习回传：按学号合并各页、对照名单批改、掌握分析
+├── practice_store.py    # SQLite 练习回传任务及逐页结果，不存原图
 ├── pdf_export.py        # 按需启动 Chromium 生成 A4 PDF，限制单份并发
 ├── student_api.py       # 学生单次多页作业分析、后台自动配图及重试
 ├── student_store.py     # SQLite 学生作业与配图进度，不存上传原图
@@ -81,7 +83,12 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 | `POST /api/analysis-jobs/{id}/finalize` | 按有效结果生成一次报告，返回含 `case_id` 的任务 |
 | `GET /api/cases/{id}` | 读取完整案例及结构化 `report` |
 | `PATCH /api/cases/{id}` | 用 `{report,status}` 保存教师修改与审核状态 |
-| `POST /api/cases/{id}/pdf` | 用 `{html,include_answers}` 将前端导出模板生成 PDF，最多 32 MiB；仅加载该案例已保存的远程插图，生成期间拒绝重复导出 |
+| `POST /api/cases/{id}/pdf` | 用 `{html,include_answers,tier?}` 将前端导出模板生成 PDF，最多 32 MiB；仅加载该案例已保存的远程插图，生成期间拒绝重复导出。带 `tier` 时为该层练习卷：不含答案，该层须全部审核，页眉印学号栏、层级与页码 |
+| `GET /api/cases/{id}/practice` | 返回是否可回传及原因、回传任务摘要与合并后的掌握分析 `analysis` |
+| `POST /api/cases/{id}/practice-jobs` | 用 `{files:[{name}]}` 建立回传任务，快照当时已审核的题目作为答案、名单与阈值 |
+| `GET /api/practice-jobs/{id}` | 读取回传任务、逐页结果与按学号合并的 `submissions` |
+| `POST /api/practice-jobs/{id}/batch` | 用 `{items:[{id,url,name}]}` 批改最多 4 页 |
+| `PATCH /api/practice-jobs/{id}/items/{item_id}` | `exclude` 排除页面（所属学生已完整有效时不可排除有效页）；`assign_student` 修正学号 |
 | `POST /api/cases/{id}/questions/{tier}/{index}/illustration` | 生成并保存指定题目的插图，`index` 从 0 开始 |
 | `DELETE /api/cases/{id}/questions/{tier}/{index}/illustration` | 移除插图并将该题重新标记为待审核 |
 
@@ -107,6 +114,8 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 - `providers/batch_report.py` 用逐题计数计算正确率与知识点错误率：未作答计入分母，unreadable 不计；不平均各批百分比，不推测平均分。学生分层由代码按个人正确率与阈值计算（A ≥ A_min，C < C_below，其余 B），`student_tier_list` 给出各层人数与学号，不由模型推断。
 - 全部批次结束后生成一次 A/B/C 练习：各层与教学建议分别调用模型，每层题量、逐题题型和选择题选项数与原作业一致（`question_alignment`），成功部分保存在任务中，失败只重试缺失部分。对齐案例保存时拒绝改变题型、题量或选项数。缺少题型的旧模板仍走单次报告。报告保留 `batch_summary` 与来源 `batch_job_id`。
 - 教师版 PDF 列出各层学号，学生版不含。
+- 练习回传仅适用于含 `question_alignment` 与 `batch_job_id` 的案例，且 A/B/C 题目须全部审核；答案以建任务时的审核版本快照为准，之后修改题目不影响已建任务。模型逐页识别学号、层级、页码，并按 `A3` 形式回报题目，提示词只含答案，不含名单或学号。代码按学号合并：须覆盖该层每题恰好一次，各页层级一致且与名单层级相同，否则待核查。
+- `providers/practice_report.py` 计算掌握情况：同一学生以最近一次回传为准；知识点按原作业模板题归并，unreadable 不计入分母；正确率 ≥ 80% 已掌握、≥ 50% 部分掌握，否则未掌握；与原作业相比差值超过 20 个百分点记为提升／下降。层级调整只给建议（练习正确率 ≥ A_min 升一层，< C_below 降一层），不自动生成新一轮作业。
 - PDF 导出包含 A/B/C 各层；学生版不含答案与解析，教师版包含。前端生成独立 HTML 排版模板，后端按需启动 Chromium 转换为 A4 PDF，等待字体与插图加载后输出；文件内嵌字体与插图。禁用文档脚本和浏览器网络，仅代理当前案例的公开远程插图；禁止读取内网地址。单 worker 同时只生成一份，完成或失败后关闭浏览器，不持久化 PDF。
 - 导出时保留当前题目草稿；失败不更新案例导出状态，生成期间新增的编辑也不能被标记为已导出或被旧快照覆盖。
 - 导出插图保持原比例，屏幕区域最大 240px × 150px，打印区域最大 58mm × 35mm。避免题目内容在分页处断开。
@@ -122,7 +131,7 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 
 教师案例将结构化报告保存在 `analysis_cases.report_json`，审核状态与可选插图随报告持久化。生成原图文件不另建磁盘目录；`illustration_url` 可以是远程 URL 或 data URL。
 
-`analysis_batches` 保存模板、进度和逐份批改结果，不存图片 data URL。报告与任务完成标记在同一事务内落库，重复生成不能覆盖已审核案例。批量任务依赖单 worker 的任务锁及最多 2 个并发模型调用；每批最多 4 张、请求体最多 10 MiB。启动时将中断项恢复为可重试失败状态。刷新可读取已完成结果，未发送或需重试的原图由用户重新选择。
+`analysis_batches` 保存模板、进度和逐份批改结果，不存图片 data URL。`practice_returns` 保存练习回传任务（答案快照、名单、逐页结果），按案例和用户归属，启动时中断项恢复为可重试失败。报告与任务完成标记在同一事务内落库，重复生成不能覆盖已审核案例。批量任务依赖单 worker 的任务锁及最多 2 个并发模型调用；每批最多 4 张、请求体最多 10 MiB。启动时将中断项恢复为可重试失败状态。刷新可读取已完成结果，未发送或需重试的原图由用户重新选择。
 
 历史错题表 `wrong_questions` 字段包括班级、姓名、学科、年级、题干、知识点、错因、建议、`report_md` 和创建时间。班级查询按班级与学科过滤，高频错题按知识点归并。当前运行时不依赖 Supabase。
 
