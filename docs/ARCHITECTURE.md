@@ -42,9 +42,9 @@
       （载入演示不调用模型，手动生成插图会调用模型）
 ```
 
-教师每张图是一份完整单页提交，同一批必须同班、同一份作业；学生多页图属于同一个人同一次作业。两条路径不能合并统计。教师首图也参与批改且只计一次，模板参考答案由模型独立求解，不直接采用手写答案。
+教师批量每份作业固定 N 页（1 至 6），每页页眉有学号，代码按学号把逐页批改结果合并为学生提交；同一批必须同班、同一份作业。学生端多页图属于同一个人同一次作业。两条路径不能合并统计。教师前 N 张建立模板后也参与批改且只计一次，模板参考答案由模型独立求解，不直接采用手写答案。
 
-统计按有效作业的逐题计数生成，未作答计入分母，`unreadable` 不计入分母；不平均批次百分比，不推测班级平均分或学生层级人数。A/B/C 是练习难度层次，不是把学生永久分组。
+统计按完整有效学生的逐题计数生成，未作答计入分母，`unreadable` 不计入分母；不平均批次百分比，不推测班级平均分。学生按个人正确率与任务阈值分入 A/B/C，名单只反映本次作业，不是永久分组。各层练习与原作业逐题对应题型、题量和选项数，三层与教学建议分开生成，失败只重试缺失部分；学号不发送给生成练习的模型。
 
 ## 数据与状态
 
@@ -106,10 +106,10 @@ SQLite 使用 WAL。同步数据库操作通过 `asyncio.to_thread` 等包装进
 
 | 方法与路径 | 请求 / 行为 |
 | --- | --- |
-| `POST /api/analysis-jobs` | `{meta,files:[{name}]}`；201，最多 60 份；meta 的 `class_name` 必填，另有 `subject`、`grade`、选填 `homework_topic` |
-| `GET /api/analysis-jobs/{id}` | 任务、模板、逐份结果及各状态数量 |
-| `POST /api/analysis-jobs/{id}/batch` | `{items:[{id,url}]}`；url 为图片 data URL，每批最多 4 张，未建立模板时仅首张 |
-| `PATCH /api/analysis-jobs/{id}/items/{item_id}` | `{action:"exclude"}`，排除允许处理的待上传或异常项 |
+| `POST /api/analysis-jobs` | `{meta,files:[{name}],pages_per_submission,tier_rule}`；201，最多 300 张；meta 的 `class_name` 必填，另有 `subject`、`grade`、选填 `homework_topic`；每份页数 1 至 6，阈值满足 0 < C_below ≤ A_min ≤ 1 |
+| `GET /api/analysis-jobs/{id}` | 任务、模板、逐页结果、各状态数量，以及按学号合并的 `submissions` 与 `submission_counts` |
+| `POST /api/analysis-jobs/{id}/batch` | `{items:[{id,url}]}`；url 为图片 data URL，每批最多 4 张；未建立模板时须一次提交前 N 张未排除图片 |
+| `PATCH /api/analysis-jobs/{id}/items/{item_id}` | `{action:"exclude"}` 排除待上传、异常或所属学生未完整的页；`{action:"assign_student",student_id}` 修正有效页学号（1 至 32 位字母、数字、`_`、`-`） |
 | `POST /api/analysis-jobs/{id}/finalize` | 按有效结果生成报告，返回含 `case_id` 的任务；无有效结果不能生成 |
 | `POST /api/cases/demo` | 201，创建或复用当前用户的演示案例 |
 | `GET /api/cases` | 当前用户最近案例摘要 |

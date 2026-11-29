@@ -15,7 +15,7 @@
 .
 ├── main.py              # FastAPI 路由、模型调用、静态前端入口
 ├── case_store.py        # SQLite 教师案例与审核状态
-├── batch_analysis.py    # 单页批量任务路由、并发与重试控制
+├── batch_analysis.py    # 批量任务路由（每份 1 至 6 页）、并发与重试控制
 ├── batch_store.py       # SQLite 批量任务进度及逐份结果，不存原图
 ├── pdf_export.py        # 按需启动 Chromium 生成 A4 PDF，限制单份并发
 ├── student_api.py       # 学生单次多页作业分析、后台自动配图及重试
@@ -74,10 +74,10 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 | `GET /api/cases` | 返回最近案例摘要 |
 | `POST /api/cases/demo` | 首次创建演示案例，之后复用已有演示案例并保留修改、插图及审核状态；历史多条时选择最近创建的一条 |
 | `POST /api/cases/analyze` | 保留原 1 至 6 张同步分析兼容接口，React 上传不再调用 |
-| `POST /api/analysis-jobs` | 用 `{meta,files:[{name}]}` 建立最多 60 份的任务 |
-| `GET /api/analysis-jobs/{id}` | 读取任务、模板、逐份结果及各状态数量 |
-| `POST /api/analysis-jobs/{id}/batch` | 用 `{items:[{id,url}]}` 上传和批改最多 4 张，模板未建立时仅接受首张 |
-| `PATCH /api/analysis-jobs/{id}/items/{item_id}` | 用 `{action:"exclude"}` 排除待上传或异常图片 |
+| `POST /api/analysis-jobs` | 用 `{meta,files:[{name}],pages_per_submission,tier_rule}` 建立最多 300 张图片的任务；每份页数 1 至 6，默认阈值 `{A_min:0.85,C_below:0.6}` |
+| `GET /api/analysis-jobs/{id}` | 读取任务、模板、逐页结果、各状态数量，以及按学号合并的 `submissions` 与 `submission_counts` |
+| `POST /api/analysis-jobs/{id}/batch` | 用 `{items:[{id,url}]}` 上传和批改最多 4 张；模板未建立时必须一次提交前 N 张未排除图片 |
+| `PATCH /api/analysis-jobs/{id}/items/{item_id}` | `{action:"exclude"}` 排除待上传、异常或所属学生未完整的图片；`{action:"assign_student",student_id}` 修正有效页的学号 |
 | `POST /api/analysis-jobs/{id}/finalize` | 按有效结果生成一次报告，返回含 `case_id` 的任务 |
 | `GET /api/cases/{id}` | 读取完整案例及结构化 `report` |
 | `PATCH /api/cases/{id}` | 用 `{report,status}` 保存教师修改与审核状态 |
@@ -100,10 +100,13 @@ Vite 代理 `/api` 和 `/healthz`，目标由 `VITE_API_TARGET` 或 `DEPLOY_RUN_
 - 慢速插图请求完成后，后端应在事务中合并到最新报告，避免用请求前的整份报告覆盖审核修改或其他题目的插图。
 - `illustration_url` 由插图接口管理，报告 PATCH 保留数据库中的最新图片；图片发生变化后必须重新审核。
 - 上传前在浏览器压缩图片：单张以最长边 1600px、JPEG 质量 0.82 起步；批量以 1280px、质量 0.72 起步。先降低 JPEG 质量到 0.65，仍超限再逐步缩小尺寸，缩图下限为最长边 800px，不放大小图。压缩后的图片文件不得超过 1,000,000 字节（1 MB），以 Blob.size 校验；符合尺寸与体积要求且更小的原图可保留。无法达标时保留文件并提示更换，不发送超限图片。批量接口也按 Base64 解码后的字节数校验单图上限；编码体积不等于图片文件体积。上传失败保留文件和班级信息，提交期间防止重复请求。
-- 批量前提为同班、同一份单页作业，每张图片是一份完整提交。首张提取全部题目并独立求解参考答案，手写答案不得作为答案依据；首张也批改且仅计数一次。后续核对题干、选项和关键数值，不能仅凭主题一致判为同份作业。
+- 批量前提为同班、同一份作业，每份固定 N 页（1 至 6，教师填写），每页页眉有“学号：xxx”。前 N 张未排除图片一次建立模板，须覆盖第 1 至 N 页；模板逐题记录题型（选择题／判断题／填空题／解答题）与所在页，并独立求解参考答案，手写答案不得作为答案依据；模板图片也批改且仅计数一次。后续逐页核对题干、选项和关键数值，不能仅凭主题一致判为同份作业。
+- 模型逐页转写学号与页码，看不清时留空，不得猜测；由代码按规范化学号合并为学生提交，上传顺序不限。缺页、重复页、未识别学号或任一页异常的学生进入待核查，教师可修正学号或排除多余页面。N=1 时学号仅用于名单，未识别不阻止统计。日志与模型生成练习的提示词不含学号。
 - 作业主题选填。新批量流程从首张模板提取主题，手填优先；案例摘要、报告标题和导出使用同一个主题。不能把演示题目主题当作识别结果。
-- 逐份状态为 pending、processing、valid、needs_review、failed、excluded。不一致、不完整或不清晰的作业进入待核查，失败项可重试，异常项可替换或排除。仅 valid 纳入统计，禁止用演示结果填补。
-- `providers/batch_report.py` 用逐题计数计算正确率与知识点错误率：未作答计入分母，unreadable 不计；不平均各批百分比，不推测学生层级人数或平均分。全部批次结束后仅生成一次 A/B/C 练习。报告保留 `batch_summary` 与来源 `batch_job_id`。
+- 逐页状态为 pending、processing、valid、needs_review、failed、excluded；学生提交状态由各页推导。不一致、不完整或不清晰的作业进入待核查，失败项可重试，异常项可替换或排除。仅完整有效的学生纳入统计，禁止用演示结果填补。
+- `providers/batch_report.py` 用逐题计数计算正确率与知识点错误率：未作答计入分母，unreadable 不计；不平均各批百分比，不推测平均分。学生分层由代码按个人正确率与阈值计算（A ≥ A_min，C < C_below，其余 B），`student_tier_list` 给出各层人数与学号，不由模型推断。
+- 全部批次结束后生成一次 A/B/C 练习：各层与教学建议分别调用模型，每层题量、逐题题型和选择题选项数与原作业一致（`question_alignment`），成功部分保存在任务中，失败只重试缺失部分。对齐案例保存时拒绝改变题型、题量或选项数。缺少题型的旧模板仍走单次报告。报告保留 `batch_summary` 与来源 `batch_job_id`。
+- 教师版 PDF 列出各层学号，学生版不含。
 - PDF 导出包含 A/B/C 各层；学生版不含答案与解析，教师版包含。前端生成独立 HTML 排版模板，后端按需启动 Chromium 转换为 A4 PDF，等待字体与插图加载后输出；文件内嵌字体与插图。禁用文档脚本和浏览器网络，仅代理当前案例的公开远程插图；禁止读取内网地址。单 worker 同时只生成一份，完成或失败后关闭浏览器，不持久化 PDF。
 - 导出时保留当前题目草稿；失败不更新案例导出状态，生成期间新增的编辑也不能被标记为已导出或被旧快照覆盖。
 - 导出插图保持原比例，屏幕区域最大 240px × 150px，打印区域最大 58mm × 35mm。避免题目内容在分页处断开。
