@@ -1329,6 +1329,190 @@ select:focus {
   color: var(--ink);
   font-weight: 500;
 }
+.roster-export {
+  font-size: 11px;
+  padding: 0;
+  gap: 4px;
+}
+.roster-head strong + .roster-export {
+  margin-left: 4px;
+}
+.practice-panel .panel-head .primary {
+  flex: 0 0 auto;
+}
+.practice-panel .panel-body {
+  display: grid;
+  gap: 12px;
+}
+.practice-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.practice-jobs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+}
+.practice-jobs li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.practice-jobs li > :first-child {
+  color: var(--ink);
+}
+.practice-jobs .valid {
+  color: var(--mint);
+}
+.practice-jobs .needs_review {
+  color: var(--coral);
+}
+.practice-jobs .text-button {
+  margin-left: auto;
+  font-size: 12px;
+  padding: 0;
+}
+.practice-summary {
+  display: grid;
+  gap: 4px;
+}
+.practice-summary strong {
+  font-size: 15px;
+}
+.practice-summary span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.practice-details {
+  font-size: 12px;
+}
+.practice-details summary {
+  cursor: pointer;
+  color: var(--blue);
+}
+.practice-details.warn summary {
+  color: var(--coral);
+}
+.practice-details ul:not(.roster-ids) {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.practice-details li {
+  display: flex;
+  gap: 8px;
+  padding: 3px 0;
+  overflow-wrap: anywhere;
+}
+.practice-details b {
+  flex: 0 0 auto;
+  font-weight: 500;
+}
+.practice-subhead {
+  margin: 6px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.practice-points,
+.practice-students {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.practice-points li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 4px 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.practice-points b {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.practice-points span {
+  color: var(--muted);
+}
+.practice-points em {
+  font-style: normal;
+  color: var(--coral);
+}
+.practice-points small {
+  grid-column: 1 / -1;
+  color: var(--coral);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.practice-students li {
+  border-bottom: 1px solid var(--line);
+}
+.practice-students summary {
+  display: grid;
+  grid-template-columns: minmax(70px, 1fr) 60px 72px 80px minmax(110px, auto);
+  align-items: center;
+  gap: 4px 10px;
+  padding: 8px 0;
+  font-size: 12px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.practice-students summary b {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.practice-students summary span {
+  color: var(--muted);
+}
+.practice-students .practice-suggestion {
+  justify-self: start;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: var(--canvas);
+}
+.practice-suggestion.up {
+  color: var(--mint);
+  background: var(--mint-soft);
+}
+.practice-suggestion.down {
+  color: var(--coral);
+  background: var(--coral-soft);
+}
+.practice-points-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0 0 10px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.practice-points-table th,
+.practice-points-table td {
+  text-align: left;
+  padding: 5px 6px;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.practice-points-table th {
+  color: var(--muted);
+  font-weight: 500;
+}
+.practice-points-table .level.mastered,
+.practice-points-table .change.up {
+  color: var(--mint);
+}
+.practice-points-table .level.weak,
+.practice-points-table .change.down {
+  color: var(--coral);
+}
+.practice-points-table .level.partial {
+  color: var(--gold);
+}
 @media (max-width: 1050px) {
   .app-shell {
     grid-template-columns: 205px minmax(0, 1fr);
@@ -1446,7 +1630,18 @@ select:focus {
   .roster-head strong {
     margin-left: 0;
   }
-  .options-grid {
+  .practice-panel .panel-head {
+    flex-wrap: wrap;
+  }
+  .practice-points li {
+    grid-template-columns: 1fr;
+  }
+  .practice-students summary {
+    grid-template-columns: 1fr 1fr;
+  }
+  .practice-students .practice-suggestion {
+    grid-column: 1 / -1;
+  }  .options-grid {
     grid-template-columns: 1fr;
   }
   .question-actions {

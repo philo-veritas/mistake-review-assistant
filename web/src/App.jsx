@@ -17,6 +17,7 @@ import {
   LogOut,
 } from "lucide-react";
 import UploadDialog from "./UploadDialog.jsx";
+import PracticePanel from "./PracticePanel.jsx";
 import { mathMarkup } from "./math.js";
 
 import { TIERS, apiError, questionText, getQuestions, optionLabel, downloadReport } from "./worksheetExport.js";
@@ -358,6 +359,21 @@ function App({ currentUser, onLogout }) {
     }
   }
 
+  async function exportTier(targetTier) {
+    if (!activeCase || saving || exportLock.current) return;
+    exportLock.current = true;
+    setExporting(`tier-${targetTier}`);
+    try {
+      await downloadReport(activeCase.id, report, false, false, targetTier);
+      notify(`已下载 ${targetTier} 层练习卷 PDF`);
+    } catch (cause) {
+      notify(cause instanceof TypeError ? "连接中断，请重试下载 PDF。" : cause.message);
+    } finally {
+      exportLock.current = false;
+      setExporting(null);
+    }
+  }
+
   if (loading)
     return (
       <div className="loading-screen">
@@ -598,7 +614,10 @@ function App({ currentUser, onLogout }) {
                 )}
               </div>
             </section>
-            <TierRoster report={report} />
+            <TierRoster report={report} exporting={exporting} disabled={saving || Boolean(exporting)} onExport={exportTier} />
+            {report.question_alignment && report.batch_job_id && (
+              <PracticePanel caseId={activeCase.id} refreshKey={`${pendingCount}:${activeCase.status}`} />
+            )}
             {report.teaching_suggestions?.length > 0 && (
               <section className="panel teaching-suggestions">
                 <div className="panel-head"><h2>教学建议</h2></div>
@@ -789,7 +808,7 @@ function percent(value) {
 }
 
 // Tier membership is computed from each student's accuracy, not by the model.
-function TierRoster({ report }) {
+function TierRoster({ report, exporting, disabled, onExport }) {
   const tiers = report.student_tier_list;
   const rule = report.batch_summary?.tier_rule;
   if (!rule || !tiers) return null;
@@ -819,6 +838,16 @@ function TierRoster({ report }) {
                 <b>{TIERS[key].title} · {TIERS[key].subtitle}</b>
                 <small>{ranges[key]}</small>
                 <strong>{tier.student_count ?? 0} 人</strong>
+                {report.question_alignment && (() => {
+                  const pending = getQuestions(report, key).filter((question) => !question.approved).length;
+                  return (
+                    <button className="text-button roster-export" disabled={disabled || pending > 0}
+                      title={pending ? `${TIERS[key].title}还有 ${pending} 道题待审核，审核后才能导出练习卷` : `下载${TIERS[key].title}练习卷（页眉含学号栏）`}
+                      onClick={() => onExport(key)}>
+                      {exporting === `tier-${key}` ? <LoaderCircle className="spin" size={14} /> : <Download size={14} />}练习卷
+                    </button>
+                  );
+                })()}
               </div>
               {ids.length > 0 || anonymous > 0 ? (
                 <ul className="roster-ids" aria-label={`${TIERS[key].title}学号`}>
