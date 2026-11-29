@@ -74,7 +74,22 @@ async def _fetch_image(client: httpx.AsyncClient, url: str) -> tuple[bytes, str]
     raise PdfExportError("插图加载失败，请重新生成或移除插图后导出。")
 
 
-async def render_pdf(document: str, image_urls: set[str]) -> bytes:
+DEFAULT_HEADER = "<span></span>"
+
+
+def practice_header(tier: str) -> str:
+    # Every returned page must say who did it and which tier: grading groups
+    # pages by this handwritten ID. `tier` is validated to A/B/C by the caller.
+    return (
+        '<div style="width:100%;margin:0 14mm;display:flex;justify-content:space-between;align-items:flex-end;'
+        'font-size:12px;color:#222;font-family:\'Noto Sans CJK SC\',\'PingFang SC\',sans-serif">'
+        '<span>学号：<span style="display:inline-block;width:42mm;border-bottom:1px solid #222">&nbsp;</span></span>'
+        f'<span>{tier} 层练习</span>'
+        '<span>第 <span class="pageNumber"></span> / <span class="totalPages"></span> 页</span></div>'
+    )
+
+
+async def render_pdf(document: str, image_urls: set[str], header_template: str = DEFAULT_HEADER) -> bytes:
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(headless=True)
         try:
@@ -121,7 +136,7 @@ async def render_pdf(document: str, image_urls: set[str]) -> bytes:
                     raise PdfExportError("部分插图加载失败，请重试，或重新生成、移除失效插图后导出。")
                 return await page.pdf(
                     format="A4", prefer_css_page_size=True, print_background=True,
-                    display_header_footer=True, header_template="<span></span>",
+                    display_header_footer=True, header_template=header_template,
                     footer_template='<div style="width:100%;text-align:center;font-size:9px;color:#777"><span class="pageNumber"></span> / <span class="totalPages"></span></div>',
                 )
         finally:
@@ -153,6 +168,9 @@ async def _export_pdf(case_id: str, request: Request, *, student: bool, user_id:
                 raise ValueError
             if not isinstance(payload.get("include_answers"), bool):
                 raise ValueError
+            tier = payload.get("tier")
+            if tier is not None and (student or tier not in {"A", "B", "C"} or payload["include_answers"]):
+                raise ValueError
         except (ValueError, UnicodeDecodeError):
             return JSONResponse({"error": "导出内容无效，请刷新后重试。"}, status_code=400)
         del body
@@ -166,6 +184,12 @@ async def _export_pdf(case_id: str, request: Request, *, student: bool, user_id:
             for layer in case["report"]["layered_homework"].values() for question in layer["questions"]
         ):
             return JSONResponse({"error": "题目所需配图缺失，请重试配图后导出。"}, status_code=409)
+        header = DEFAULT_HEADER
+        if tier:
+            questions = case["report"].get("layered_homework", {}).get(tier, {}).get("questions", [])
+            if not questions or any(not question.get("approved") for question in questions):
+                return JSONResponse({"error": f"{tier} 层题目需全部审核通过后才能导出练习卷。"}, status_code=409)
+            header = practice_header(tier)
         image_urls = {
             question["illustration_url"]
             for layer in case["report"].get("layered_homework", {}).values()
@@ -175,7 +199,8 @@ async def _export_pdf(case_id: str, request: Request, *, student: bool, user_id:
         started = time.monotonic()
         try:
             async with asyncio.timeout(90):
-                pdf = await render_pdf(payload["html"], image_urls)
+                pdf = await (render_pdf(payload["html"], image_urls, header) if tier
+                             else render_pdf(payload["html"], image_urls))
         except (BrowserError, PdfExportError, TimeoutError) as exc:
             log_event(logging.WARNING, "pdf.failed", case_id=case_id, error_type=type(exc).__name__)
             message = str(exc) if isinstance(exc, PdfExportError) else "PDF 生成失败，请重试；持续失败请检查服务器 Chromium 和字体安装。"
@@ -185,6 +210,8 @@ async def _export_pdf(case_id: str, request: Request, *, student: bool, user_id:
         info = case["report"].get("class_info", {})
         title = info.get("homework_topic") if student else info.get("class_name")
         kind = ("答案解析版" if payload["include_answers"] else "练习版") if student else ("教师版" if payload["include_answers"] else "学生版")
+        if tier:
+            kind = f"{tier}层练习卷"
         filename = f"{title or '分层作业'}-{kind}.pdf"
         return Response(pdf, media_type="application/pdf", headers={
             "Content-Disposition": f"attachment; filename=worksheet.pdf; filename*=UTF-8''{quote(filename, safe='')}",
