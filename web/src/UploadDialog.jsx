@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, FileImage, ImagePlus, LoaderCircle, Plus, RefreshCw, Trash2, Upload, X } from "lucide-react";
+import { Check, FileImage, ImagePlus, LoaderCircle, PencilLine, Plus, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import { mathMarkup } from "./math.js";
 import { compressedDataUrl } from "./imageCompression.js";
 
@@ -9,6 +9,26 @@ const ITEM_LABELS = {
   needs_review: "待核查", failed: "分析失败", excluded: "已排除",
 };
 const DEFAULT_META = { class_name: "", subject: "数学", grade: "六年级", homework_topic: "" };
+// Percent inputs; the API takes fractions. A is inclusive, C exclusive.
+const DEFAULT_OPTIONS = { pages: 1, a_min: 85, c_below: 60 };
+const MAX_FILES = 300;
+const MAX_TOTAL_BYTES = 1500 * 1024 * 1024;
+const MAX_BODY_BYTES = 10 * 1024 * 1024;
+
+function templateRows(job) {
+  return job.items.filter((item) => item.status !== "excluded").slice(0, job.pages_per_submission || 1);
+}
+
+function readyToFinalize(job) {
+  const submissions = job.submission_counts;
+  return job.items.every((item) => item.status === "valid") && submissions && submissions.valid === submissions.total;
+}
+
+function submissionLabel(submission, job) {
+  if (submission.student_id) return `学号 ${submission.student_id}`;
+  const index = job.items.findIndex((item) => item.id === submission.item_ids[0]);
+  return `第 ${index + 1} 张图片`;
+}
 const ANSWER_LABELS = { correct: "正确", wrong: "错误", unanswered: "未作答", unreadable: "无法判断" };
 
 function FactText({ children }) {
@@ -63,6 +83,8 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
   const [fileErrors, setFileErrors] = useState({});
   const [templateExpanded, setTemplateExpanded] = useState(false);
   const [meta, setMeta] = useState(DEFAULT_META);
+  const [options, setOptions] = useState(DEFAULT_OPTIONS);
+  const [editing, setEditing] = useState(null);
   const dialog = useRef(null);
   const fileInput = useRef(null);
   const folderInput = useRef(null);
@@ -86,6 +108,11 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
           if (cancelled) return;
           applyJob(saved);
           setMeta(saved.meta);
+          setOptions({
+            pages: saved.pages_per_submission || 1,
+            a_min: Math.round((saved.tier_rule?.A_min ?? 0.85) * 100),
+            c_below: Math.round((saved.tier_rule?.C_below ?? 0.6) * 100),
+          });
         }
       } catch (cause) {
         if (!cancelled) setError(cause.message);
@@ -163,9 +190,9 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
       });
     }
     const retained = files.filter((item) => !attached.some((next) => next.id && next.id === item.id));
-    if (retained.length + attached.length > 60) return setError("一次最多分析 60 张作业图片。");
-    if ([...retained, ...attached].reduce((sum, item) => sum + item.file.size, 0) > 300 * 1024 * 1024)
-      return setError("图片总大小不能超过 300 MiB。");
+    if (retained.length + attached.length > MAX_FILES) return setError(`一次最多分析 ${MAX_FILES} 张作业图片。`);
+    if ([...retained, ...attached].reduce((sum, item) => sum + item.file.size, 0) > MAX_TOTAL_BYTES)
+      return setError("图片总大小不能超过 1500 MiB。");
     files.filter((item) => !retained.includes(item)).forEach((item) => {
       URL.revokeObjectURL(item.preview);
       urls.current.delete(item.preview);
@@ -195,7 +222,9 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
     }
   }
 
-  async function sendBatch(current, rows, selectedFiles) {
+  // `together` keeps the template pages in one request; the server builds the
+  // question template only from all N pages at once.
+  async function sendBatch(current, rows, selectedFiles, { together = false } = {}) {
     const items = [];
     for (const row of rows) {
       const file = selectedFiles.find((item) => item.id === row.id);
@@ -203,7 +232,7 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
       setProgress(`正在处理 ${row.name}`);
       try {
         const url = await compressedDataUrl(file, current.items.length > 1);
-        if (new Blob([JSON.stringify({ items: [{ id: row.id, url, name: file.file.name }] })]).size > 10 * 1024 * 1024)
+        if (new Blob([JSON.stringify({ items: [{ id: row.id, url, name: file.file.name }] })]).size > MAX_BODY_BYTES)
           throw new Error("压缩后仍超过 10 MiB，请替换较小的图片。");
         items.push({ id: row.id, url, name: file.file.name });
         setFileErrors((errors) => { const next = { ...errors }; delete next[row.id]; return next; });
@@ -211,20 +240,27 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
         setFileErrors((errors) => ({ ...errors, [row.id]: cause.message }));
       }
     }
-    if (!items.length) return current;
+    if (!items.length || (together && items.length !== rows.length)) return current;
     // Bound each request by serialized size as well as image count.
     const groups = [];
     let group = [];
     for (const item of items) {
-      if (group.length && new Blob([JSON.stringify({ items: [...group, item] })]).size > 10 * 1024 * 1024) {
+      if (group.length && new Blob([JSON.stringify({ items: [...group, item] })]).size > MAX_BODY_BYTES) {
         groups.push(group);
         group = [];
       }
       group.push(item);
     }
     if (group.length) groups.push(group);
+    if (together && groups.length > 1) {
+      setError(`前 ${rows.length} 张图片压缩后超过 10 MiB，请替换较小的图片。`);
+      return current;
+    }
+    const pages = current.pages_per_submission || 1;
     for (const entries of groups) {
-      setProgress(current.template ? `正在核对与批改 ${entries.length} 份作业` : "正在提取题目并分析第一份作业");
+      setProgress(current.template
+        ? `正在核对与批改 ${entries.length} ${pages > 1 ? "页" : "份作业"}`
+        : pages > 1 ? `正在提取 ${pages} 页题目并批改` : "正在提取题目并分析第一份作业");
       try {
         current = await mutate(`/api/analysis-jobs/${current.id}/batch`, "POST", { items: entries });
       } catch (cause) {
@@ -248,14 +284,18 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
 
   async function continueAnalysis(current, selectedFiles = files) {
     if (!current.template) {
-      const first = current.items.find((item) => item.status !== "excluded");
-      if (!first || !selectedFiles.some((item) => item.id === first.id)) {
-        setError("请重新选择第一份作业图片，或排除后使用下一份建立题目模板。");
+      const pages = current.pages_per_submission || 1;
+      const first = templateRows(current);
+      if (first.length < pages || first.some((row) => !selectedFiles.some((item) => item.id === row.id))) {
+        setError(pages > 1
+          ? `请重新选择前 ${pages} 张图片，或排除后使用后续图片建立题目模板。`
+          : "请重新选择第一份作业图片，或排除后使用下一份建立题目模板。");
         return;
       }
-      current = await sendBatch(current, [first], selectedFiles);
+      current = await sendBatch(current, first, selectedFiles, { together: true });
       if (!current.template) {
-        setError(current.items.find((item) => item.id === first.id)?.reason || "第一份作业尚未建立题目模板，请重试、替换或排除该图片。");
+        const reason = first.map((row) => current.items.find((item) => item.id === row.id)?.reason).find(Boolean);
+        setError(reason || "题目模板尚未建立，请重试、替换或排除模板图片。");
         return;
       }
     }
@@ -264,7 +304,7 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
       current = await sendBatch(current, remaining.slice(index, index + 4), selectedFiles);
       if (current.status === "analyzing") return;
     }
-    if (current.items.every((item) => item.status === "valid")) await finalize(current);
+    if (readyToFinalize(current)) await finalize(current);
   }
 
   async function submit(event) {
@@ -274,8 +314,17 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
     const context = Object.fromEntries(Object.entries(meta).map(([key, value]) => [key, value.trim()]));
     if (Object.entries(context).some(([key, value]) => key !== "homework_topic" && !value))
       return setError("请填写完整的班级与作业信息。");
+    const aMin = Number(options.a_min);
+    const cBelow = Number(options.c_below);
+    if (!(cBelow > 0 && cBelow <= aMin && aMin <= 100)) return setError("分层阈值需满足 0 < C 层上限 ≤ A 层下限 ≤ 100。");
+    if (files.length < options.pages) return setError(`每份 ${options.pages} 页，至少需要选择 ${options.pages} 张图片。`);
     await run(async () => {
-      const created = await mutate("/api/analysis-jobs", "POST", { meta: context, files: files.map((item) => ({ name: item.file.name })) });
+      const created = await mutate("/api/analysis-jobs", "POST", {
+        meta: context,
+        files: files.map((item) => ({ name: item.file.name })),
+        pages_per_submission: options.pages,
+        tier_rule: { A_min: aMin / 100, C_below: cBelow / 100 },
+      });
       const selectedFiles = files.map((item, index) => ({ ...item, id: created.items[index].id }));
       setFiles(selectedFiles);
       await continueAnalysis(created, selectedFiles);
@@ -287,6 +336,7 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
     urls.current.clear();
     setFiles([]);
     setFileErrors({});
+    setEditing(null);
     setTemplateExpanded(false);
     requestVersion.current += 1;
     setJob(null);
@@ -297,33 +347,24 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
 
   async function retry(row) {
     await run(async () => {
+      if (!job.template) return continueAnalysis(job);
       const current = await sendBatch(job, [row], files);
-      if (current.template) await continueAnalysis(current);
+      await continueAnalysis(current);
     });
   }
 
   async function retryFailed() {
     await run(async () => {
       let current = job;
-      let remaining = retryableFailures;
+      const remaining = retryableFailures;
       const missing = failedRows.length - remaining.length;
       if (missing) setError(`本次重试 ${remaining.length} 份，另有 ${missing} 份失败作业需要重新选择原图。`);
-      if (!current.template) {
-        const first = remaining[0];
-        if (!first) return;
-        current = await sendBatch(current, [first], files);
-        if (current.status === "analyzing") return;
-        if (!current.template) {
-          setError(current.items.find((item) => item.id === first.id)?.reason || "题目模板尚未建立，请核查第一份作业。");
-          return;
-        }
-        remaining = remaining.slice(1);
-      }
+      if (!current.template) return continueAnalysis(current);
       for (let index = 0; index < remaining.length; index += 4) {
         current = await sendBatch(current, remaining.slice(index, index + 4), files);
         if (current.status === "analyzing") return;
       }
-      if (current.items.every((item) => item.status === "valid")) await finalize(current);
+      if (readyToFinalize(current)) await finalize(current);
     });
   }
 
@@ -331,15 +372,29 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
     await run(() => mutate(`/api/analysis-jobs/${job.id}/items/${row.id}`, "PATCH", { action: "exclude" }));
   }
 
+  async function assignStudent() {
+    const { id, value } = editing;
+    await run(async () => {
+      await mutate(`/api/analysis-jobs/${job.id}/items/${id}`, "PATCH", { action: "assign_student", student_id: value.trim() });
+      setEditing(null);
+    });
+  }
+
   const rows = job ? job.items : files.map((item) => ({ name: item.file.name, preview: item.preview }));
   const counts = job?.counts;
+  const pages = job ? job.pages_per_submission || 1 : options.pages;
+  const submissionCounts = job?.submission_counts;
+  const submissionOf = new Map((job?.submissions || []).flatMap((submission) => submission.item_ids.map((id) => [id, submission])));
+  const reviewSubmissions = (job?.submissions || []).filter((submission) => submission.status === "needs_review"
+    && (pages > 1 || submission.item_ids.length > 1));
   const finishedCount = counts ? counts.valid + counts.needs_review + counts.failed + counts.excluded : 0;
-  const canFinalize = counts?.valid > 0 && !counts.pending && !counts.processing && !completed;
+  const canFinalize = submissionCounts?.valid > 0 && !counts.pending && !counts.processing && !completed;
   const missingFiles = job?.items.filter((item) => ["pending", "failed", "needs_review"].includes(item.status) && !files.some((file) => file.id === item.id)).length || 0;
-  const templateItemId = job?.items.find((item) => item.status !== "excluded")?.id;
+  const templateItemIds = job ? templateRows(job).map((item) => item.id) : [];
   const failedRows = job?.items.filter((item) => item.status === "failed") || [];
   const retryableFailures = failedRows.filter((item) => files.some((file) => file.id === item.id)
-    && (job.template || item.id === templateItemId));
+    && (job.template || templateItemIds.includes(item.id)));
+  const unit = pages > 1 ? "页" : "份";
 
   return (
     <dialog className="upload-dialog" ref={dialog}
@@ -381,13 +436,30 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
                 {["数学", "语文", "英语", "物理", "化学", "生物", "科学", "历史", "地理", "政治"].map((subject) => <option key={subject}>{subject}</option>)}
               </select>
             </label>
+            <label className="field">每份作业页数
+              <select value={options.pages} onChange={(event) => setOptions((current) => ({ ...current, pages: Number(event.target.value) }))}>
+                {[1, 2, 3, 4, 5, 6].map((count) => <option key={count} value={count}>{count} 页</option>)}
+              </select>
+            </label>
+            <fieldset className="field tier-rule">
+              <legend>分层阈值（按每名学生正确率）</legend>
+              <label>A 层 ≥<input type="number" min="1" max="100" step="1" required value={options.a_min}
+                onChange={(event) => setOptions((current) => ({ ...current, a_min: event.target.value }))} />%</label>
+              <label>C 层 &lt;<input type="number" min="1" max="100" step="1" required value={options.c_below}
+                onChange={(event) => setOptions((current) => ({ ...current, c_below: event.target.value }))} />%</label>
+              <small>其余为 B 层</small>
+            </fieldset>
           </div>
         </fieldset>}
         <fieldset disabled={disabled} className="upload-fields upload-body">
           {job && <div className="batch-progress" aria-live="polite">
-            <div className="batch-progress-heading"><strong>{completed ? "分析已完成" : job.status === "finalizing" ? "正在生成分层练习" : `已处理 ${finishedCount} / ${counts.total} 份`}</strong><span>{job.template ? `${job.template.questions.length} 道原题` : "题目模板待建立"}</span></div>
+            <div className="batch-progress-heading"><strong>{completed ? "分析已完成" : job.status === "finalizing" ? "正在生成分层练习" : `已处理 ${finishedCount} / ${counts.total} ${unit}`}</strong><span>{job.template ? `${job.template.questions.length} 道原题${pages > 1 ? ` · 每份 ${pages} 页` : ""}` : "题目模板待建立"}</span></div>
             <progress value={finishedCount} max={counts.total} aria-label="作业处理进度" />
             <div className="batch-counts"><span className="valid">有效 {counts.valid}</span><span className="needs_review">待核查 {counts.needs_review}</span><span className="failed">失败 {counts.failed}</span><span>排除 {counts.excluded}</span><span>待分析 {counts.pending}</span></div>
+            {pages > 1 && submissionCounts && <div className="batch-counts batch-students"><b>按学号合并为 {submissionCounts.total} 份</b><span className="valid">完整有效 {submissionCounts.valid}</span><span className="needs_review">待核查 {submissionCounts.needs_review}</span></div>}
+            {reviewSubmissions.length > 0 && <ul className="batch-issues" aria-label="需核查的作业">
+              {reviewSubmissions.map((submission) => <li key={submission.id}><b>{submissionLabel(submission, job)}</b>{submission.reason}</li>)}
+            </ul>}
             {job.template?.homework_topic && <p className="batch-topic">{job.template.homework_topic}</p>}
             {job.template && <details className="batch-question-facts" onToggle={(event) => setTemplateExpanded(event.currentTarget.open)}><summary>题目模板</summary>{templateExpanded && <ol>{job.template.questions.map((question) => <li key={question.id}><strong><FactText>{question.stem}</FactText></strong>{question.options?.map((option, index) => <FactText key={index}>{option}</FactText>)}<FactText>{`参考答案：${question.reference_answer || "待确认"}`}</FactText>{question.answer_explanation && <FactText>{question.answer_explanation}</FactText>}</li>)}</ol>}</details>}
           </div>}
@@ -401,7 +473,9 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
             </div>
             <small>{job ? `${missingFiles} 份待处理作业需要重新选择图片` : `${files.length} / 60 张 · JPEG / PNG / WebP`}</small>
           </div>}
-          {!job && <p className="batch-note">同一班级、同一次作业。每张图片需包含一份完整作业。</p>}
+          {!job && <p className="batch-note">{pages > 1
+            ? `同一班级、同一次作业，每份 ${pages} 页。每页页眉需有“学号：xxx”，系统按学号合并同一学生的各页，上传顺序不限；前 ${pages} 张用于提取题目，需覆盖第 1 至 ${pages} 页。`
+            : "同一班级、同一次作业。每张图片需包含一份完整作业；页眉的“学号：xxx”会用于分层名单。"}</p>}
           <input ref={fileInput} hidden type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(event) => { selectFiles(event.target.files); event.target.value = ""; }} />
           <input ref={folderInput} hidden type="file" webkitdirectory="" multiple onChange={(event) => { selectFiles(Array.from(event.target.files).filter((file) => file.type.startsWith("image/"))); event.target.value = ""; }} />
           <input ref={replacementInput} hidden type="file" accept="image/jpeg,image/png,image/webp" onChange={(event) => { selectFiles(event.target.files, replacementId.current); event.target.value = ""; }} />
@@ -409,20 +483,39 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
             {rows.map((row, index) => {
               const file = job ? files.find((item) => item.id === row.id) : files[index];
               const actionable = job && !completed && !["valid", "excluded", "processing"].includes(row.status);
+              const submission = job ? submissionOf.get(row.id) : null;
+              const excludable = !completed && (!job || !["valid", "processing", "excluded"].includes(row.status)
+                || (row.status === "valid" && submission?.status !== "valid"));
+              const isEditing = Boolean(job && editing && editing.id === row.id);
+              const isTemplate = job ? templateItemIds.includes(row.id) && !job.template : index < pages;
               return <li key={row.id || row.preview}>
                 {file ? <img src={file.preview} alt="" loading="lazy" /> : <span className="upload-file-placeholder"><FileImage size={22} /></span>}
                 <div className="upload-file-info"><b>{index + 1}. {row.name}</b>
-                  {job ? <small className={`item-status ${row.status}`}>{ITEM_LABELS[row.status]}{row.id === templateItemId && !job.template ? " · 基础分析" : ""}</small> : <small>{(file.file.size / 1024 / 1024).toFixed(2)} MiB{index === 0 ? " · 基础分析" : ""}</small>}
+                  {job ? <small className={`item-status ${row.status}`}>{ITEM_LABELS[row.status]}{isTemplate ? " · 提取题目" : ""}</small> : <small>{(file.file.size / 1024 / 1024).toFixed(2)} MiB{isTemplate ? " · 提取题目" : ""}</small>}
+                  {job && row.status === "valid" && !isEditing && <small className="item-student">
+                    学号 {row.student_id || "未识别"}{pages > 1 && row.page ? ` · 第 ${row.page} 页` : ""}{row.student_id_edited ? " · 教师修正" : ""}
+                  </small>}
+                  {isEditing && <span className="student-id-edit">
+                    <input aria-label={`${row.name} 的学号`} maxLength={32} autoFocus value={editing.value}
+                      onChange={(event) => setEditing({ id: row.id, value: event.target.value })}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") { event.preventDefault(); if (editing.value.trim()) assignStudent(); }
+                        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setEditing(null); }
+                      }} />
+                    <button type="button" className="secondary" disabled={!editing.value.trim()} onClick={assignStudent}>保存</button>
+                    <button type="button" className="text-button" onClick={() => setEditing(null)}>取消</button>
+                  </span>}
                   {(row.reason || fileErrors[row.id]) && <small className="item-reason">{fileErrors[row.id] || row.reason}</small>}
                   {file && job && file.file.name !== row.name && <small>替换为：{file.file.name}</small>}
                   {row.questions?.length > 0 && job.template && <QuestionFacts questions={row.questions} template={job.template} />}
                 </div>
                 <div className="upload-row-actions">
+                  {job && !completed && row.status === "valid" && !isEditing && <button type="button" className="close-button" title={`修改 ${row.name} 的学号`} aria-label={`修改 ${row.name} 的学号`} onClick={() => setEditing({ id: row.id, value: row.student_id || "" })}><PencilLine size={15} /></button>}
                   {actionable && <>
-                    <button type="button" className="close-button" title={`重试 ${row.name}`} aria-label={`重试 ${row.name}`} disabled={!file || (!job.template && row.id !== templateItemId)} onClick={() => retry(row)}><RefreshCw size={15} /></button>
+                    <button type="button" className="close-button" title={`重试 ${row.name}`} aria-label={`重试 ${row.name}`} disabled={!file || (!job.template && !templateItemIds.includes(row.id))} onClick={() => retry(row)}><RefreshCw size={15} /></button>
                     <button type="button" className="close-button" title={`替换 ${row.name}`} aria-label={`替换 ${row.name}`} onClick={() => { replacementId.current = row.id; replacementInput.current.click(); }}><ImagePlus size={15} /></button>
                   </>}
-                  {!completed && !["valid", "processing", "excluded"].includes(row.status) && <button type="button" className="close-button" title={`${job ? "排除" : "移除"} ${row.name}`} aria-label={`${job ? "排除" : "移除"} ${row.name}`} onClick={() => {
+                  {excludable && <button type="button" className="close-button" title={`${job ? "排除" : "移除"} ${row.name}`} aria-label={`${job ? "排除" : "移除"} ${row.name}`} onClick={() => {
                     if (job) return exclude(row);
                     URL.revokeObjectURL(file.preview);
                     urls.current.delete(file.preview);
@@ -433,14 +526,16 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
               </li>;
             })}
           </ul>
-          {job && (counts.needs_review + counts.failed + counts.excluded > 0) && <p className="batch-note">待核查、失败及已排除的作业不计入学情统计。</p>}
+          {job && (counts.needs_review + counts.failed + counts.excluded + (submissionCounts?.needs_review || 0) > 0) && <p className="batch-note">{pages > 1
+            ? "缺页、重复页、未识别学号或含异常页的学生不计入学情统计与分层；可修改学号或排除多余页面。"
+            : "待核查、失败及已排除的作业不计入学情统计。"}</p>}
         </fieldset>
         {(error || job?.error) && <p className="upload-error" role="alert">{error || job.error}</p>}
         <p className="upload-progress" aria-live="polite">{restoring ? "正在恢复分析记录…" : progress || (remoteBusy ? "正在等待分析结果…" : "")}</p>
         <div className="modal-actions batch-actions">
           {job ? <button type="button" className="text-button" disabled={disabled} onClick={newAnalysis}><Plus size={15} />另建分析</button> : <button type="button" className="secondary" disabled={disabled} onClick={onClose}>取消</button>}
           {!completed && failedRows.length > 0 && <button type="button" className="secondary" disabled={disabled || !retryableFailures.length} title={retryableFailures.length ? `重试已选择原图的 ${retryableFailures.length} 份失败作业` : "请先重新选择失败作业的原图"} onClick={retryFailed}><RefreshCw size={15} />重试失败项（{failedRows.length}）</button>}
-          {canFinalize ? <button type="button" className="primary" disabled={disabled} onClick={() => run(() => finalize(job))}>{busy ? <LoaderCircle className="spin" size={15} /> : <Check size={15} />}汇总 {counts.valid} 份有效作业</button> : <button type="submit" className="primary" disabled={disabled || (!job && !files.length)}>{disabled ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />}{disabled ? "正在分析" : completed ? "查看分析报告" : job ? "继续分析" : "开始分析"}</button>}
+          {canFinalize ? <button type="button" className="primary" disabled={disabled} onClick={() => run(() => finalize(job))}>{busy ? <LoaderCircle className="spin" size={15} /> : <Check size={15} />}汇总 {submissionCounts.valid} 份有效作业</button> : <button type="submit" className="primary" disabled={disabled || (!job && !files.length)}>{disabled ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />}{disabled ? "正在分析" : completed ? "查看分析报告" : job ? "继续分析" : "开始分析"}</button>}
         </div>
       </form>
     </dialog>

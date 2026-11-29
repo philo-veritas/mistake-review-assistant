@@ -45,7 +45,7 @@ function getQuestions(report, tier) {
 }
 
 function optionLabel(option, index) {
-  return `${String.fromCharCode(65 + index)}. ${String(option).trim().replace(/^[A-D][.．、:：)]\s*/i, "")}`;
+  return `${String.fromCharCode(65 + index)}. ${String(option).trim().replace(/^[A-H][.．、:：)]\s*/i, "")}`;
 }
 
 function questionMarkup(question, includeAnswers) {
@@ -53,6 +53,14 @@ function questionMarkup(question, includeAnswers) {
     ? question.options.filter(Boolean)
     : [];
   return `<li class="export-question"><div class="export-kind">${esc(question.question_type || "题目")} · ${esc(question.knowledge_point || "综合")}</div><div class="export-content">${mathMarkup(questionText(question))}</div>${options.length ? `<ul class="export-options">${options.map((option, index) => `<li>${mathMarkup(optionLabel(option, index))}</li>`).join("")}</ul>` : ""}${question.illustration_url ? `<div class="export-illustration"><img src="${esc(question.illustration_url)}" alt="题目情境插图"></div>` : ""}${includeAnswers ? `<div class="export-answer"><b>答案：</b>${mathMarkup(question.answer || "未提供")}<br><b>解析：</b>${mathMarkup(question.analysis || "未提供")}</div>` : ""}</li>`;
+}
+
+function rosterMarkup(tier) {
+  if (tier?.student_count == null) return "";
+  const ids = tier.student_ids || [];
+  const anonymous = tier.student_count - ids.length;
+  const names = [...ids.map(esc), ...(anonymous > 0 ? [`另 ${anonymous} 人未识别学号`] : [])].join("、");
+  return `<p class="export-roster">本层学生 ${tier.student_count} 人${names ? `：${names}` : ""}</p>`;
 }
 
 function buildExportHtml(report, includeAnswers, student = false) {
@@ -66,11 +74,13 @@ function buildExportHtml(report, includeAnswers, student = false) {
     .map((tier) => {
       const questions = getQuestions(report, tier);
       if (!questions.length) return "";
-      return `<section class="export-tier"><h2>${esc(TIERS[tier].title)} · ${esc(TIERS[tier].subtitle)} <span>${questions.length} 题</span></h2><ol>${questions.map((question) => questionMarkup(question, includeAnswers)).join("")}</ol></section>`;
+      // Only the teacher version names students; the student sheet stays anonymous.
+      const roster = !student && includeAnswers ? rosterMarkup(report?.student_tier_list?.[tier]) : "";
+      return `<section class="export-tier"><h2>${esc(TIERS[tier].title)} · ${esc(TIERS[tier].subtitle)} <span>${questions.length} 题</span></h2>${roster}<ol>${questions.map((question) => questionMarkup(question, includeAnswers)).join("")}</ol></section>`;
     })
     .join("");
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)} · ${kind}</title><style>
-    @page{margin:14mm}*{box-sizing:border-box}body{font-family:"Noto Sans SC","PingFang SC",Arial,sans-serif;max-width:780px;margin:30px auto;padding:0 20px;line-height:1.75;color:#17212b;background:#fff}h1{font-family:Georgia,"Noto Serif SC",serif;font-size:25px;border-bottom:2px solid #5b4bc4;padding-bottom:12px;margin:0 0 8px}h2{font-size:17px;color:#4b3aa8;border-bottom:1px solid #dce0ea;padding-bottom:7px;margin:30px 0 12px}h2 span{font-size:12px;color:#687580;font-weight:400;margin-left:7px}.export-meta{color:#687580;font-size:13px;margin:0 0 22px}.export-question{margin:0 0 18px;break-inside:avoid}.export-kind{font-size:12px;color:#687580;margin-bottom:2px}.export-content{font-size:14px;white-space:pre-wrap}.export-options{list-style:none;padding:0 0 0 17px;margin:5px 0;color:#4e5962;font-size:13px}.export-illustration{width:min(100%,240px);height:150px;margin:9px 0;display:flex;align-items:center;justify-content:flex-start;overflow:hidden;border:1px solid #e4e7ee;border-radius:8px;background:#fcfcfd}.export-illustration img{display:block;max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain}.export-answer{margin:8px 0;padding:8px 11px;background:#eef8f4;border-left:3px solid #4e9b84;font-size:13px}.export-tier{break-inside:auto}@media print{body{margin:0;max-width:none;padding:0}.export-illustration{max-width:58mm;height:35mm}.export-question{break-inside:avoid}}
+    @page{margin:14mm}*{box-sizing:border-box}body{font-family:"Noto Sans SC","PingFang SC",Arial,sans-serif;max-width:780px;margin:30px auto;padding:0 20px;line-height:1.75;color:#17212b;background:#fff}h1{font-family:Georgia,"Noto Serif SC",serif;font-size:25px;border-bottom:2px solid #5b4bc4;padding-bottom:12px;margin:0 0 8px}h2{font-size:17px;color:#4b3aa8;border-bottom:1px solid #dce0ea;padding-bottom:7px;margin:30px 0 12px}h2 span{font-size:12px;color:#687580;font-weight:400;margin-left:7px}.export-meta{color:#687580;font-size:13px;margin:0 0 22px}.export-question{margin:0 0 18px;break-inside:avoid}.export-kind{font-size:12px;color:#687580;margin-bottom:2px}.export-content{font-size:14px;white-space:pre-wrap}.export-options{list-style:none;padding:0 0 0 17px;margin:5px 0;color:#4e5962;font-size:13px}.export-illustration{width:min(100%,240px);height:150px;margin:9px 0;display:flex;align-items:center;justify-content:flex-start;overflow:hidden;border:1px solid #e4e7ee;border-radius:8px;background:#fcfcfd}.export-illustration img{display:block;max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain}.export-answer{margin:8px 0;padding:8px 11px;background:#eef8f4;border-left:3px solid #4e9b84;font-size:13px}.export-tier{break-inside:auto}.export-roster{margin:-4px 0 14px;color:#4e5962;font-size:12px;overflow-wrap:anywhere}@media print{body{margin:0;max-width:none;padding:0}.export-illustration{max-width:58mm;height:35mm}.export-question{break-inside:avoid}}
     @page{size:A4;margin:14mm}body{font-family:"Noto Sans CJK SC","Noto Sans SC","PingFang SC",Arial,sans-serif;overflow-wrap:anywhere}h1{font-family:"Noto Serif CJK SC","Noto Serif SC","Songti SC",serif}h2{break-after:avoid}.export-question{orphans:3;widows:3}math{font-family:"STIX Two Math","STIX Math",math}
   </style></head><body><h1>${esc(title)}</h1><p class="export-meta">${esc(info.subject || "数学")} · ${esc(info.grade || "小学")} · ${esc(info.homework_topic || "本次作业")}<br>${kind}${pending ? `<br>审核草稿 · ${pending} 道题待审核` : ""}</p>${sections || "<p>暂无题目</p>"}</body></html>`;
 }

@@ -1177,6 +1177,158 @@ select:focus {
     transform: rotate(360deg);
   }
 }
+.tier-rule {
+  grid-column: 1/-1;
+  border: 0;
+  padding: 0;
+  margin: 0 0 12px;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.tier-rule legend {
+  padding: 0;
+  margin-bottom: 6px;
+}
+.tier-rule label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-size: 12px;
+}
+.tier-rule input {
+  width: 64px;
+}
+.tier-rule small {
+  font-size: 11px;
+}
+.batch-students {
+  margin-top: 6px;
+}
+.batch-students b {
+  font-weight: 500;
+  color: var(--ink);
+}
+.batch-issues {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  max-height: 132px;
+  overflow-y: auto;
+  font-size: 11px;
+  border-top: 1px solid var(--line);
+}
+.batch-issues li {
+  display: flex;
+  gap: 8px;
+  padding: 5px 0;
+  color: var(--coral);
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.batch-issues b {
+  flex: 0 0 auto;
+  color: var(--ink);
+  font-weight: 500;
+}
+.upload-files .item-student {
+  color: var(--ink);
+}
+.student-id-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.student-id-edit input {
+  width: 150px;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.student-id-edit button {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.tier-roster .panel-body {
+  display: grid;
+  gap: 12px;
+}
+.roster-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 12px;
+}
+.roster-head b {
+  font-weight: 500;
+}
+.roster-head small {
+  color: var(--muted);
+  font-size: 11px;
+}
+.roster-head strong {
+  margin-left: auto;
+  font-size: 13px;
+}
+.roster-ids {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.roster-ids li {
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.roster-ids li.muted,
+.roster-empty {
+  color: var(--muted);
+}
+.roster-empty {
+  margin: 6px 0 0;
+  font-size: 11px;
+}
+.roster-unclassified {
+  font-size: 11px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.roster-unclassified summary {
+  cursor: pointer;
+  color: var(--coral);
+}
+.roster-unclassified ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.roster-unclassified li {
+  display: flex;
+  gap: 8px;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+.roster-unclassified b {
+  flex: 0 0 auto;
+  color: var(--ink);
+  font-weight: 500;
+}
 @media (max-width: 1050px) {
   .app-shell {
     grid-template-columns: 205px minmax(0, 1fr);
@@ -1290,6 +1442,9 @@ select:focus {
   }
   .upload-context {
     grid-template-columns: 1fr;
+  }
+  .roster-head strong {
+    margin-left: 0;
   }
   .options-grid {
     grid-template-columns: 1fr;

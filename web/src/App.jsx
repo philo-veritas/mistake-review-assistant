@@ -508,9 +508,9 @@ function App({ currentUser, onLogout }) {
         </div>
         <section className="metrics">
           <Metric
-            label="作业份数"
+            label={report.batch_summary ? "有效学生" : "作业份数"}
             value={overview.total_students ?? "—"}
-            hint={report.batch_summary ? "纳入统计的有效作业" : "按上传作业份数统计"}
+            hint={report.batch_summary ? "完整、可判读的作业" : "按上传作业份数统计"}
           />
           <Metric
             label="班级正确率"
@@ -536,7 +536,7 @@ function App({ currentUser, onLogout }) {
           />
         </section>
         {report.batch_summary && <div className="batch-provenance">
-          <span>提交 {report.batch_summary.submitted_count} 份 · 有效 {report.batch_summary.valid_count} 份 · 未纳入统计 {report.batch_summary.submitted_count - report.batch_summary.valid_count} 份</span>
+          <span>{batchProvenance(report.batch_summary)}</span>
           {report.batch_job_id && <button className="text-button" onClick={() => { setUploadJobId(report.batch_job_id); setShowUpload(true); }}>查看处理记录<ChevronRight size={14} /></button>}
         </div>}
         <div className="workspace">
@@ -598,6 +598,7 @@ function App({ currentUser, onLogout }) {
                 )}
               </div>
             </section>
+            <TierRoster report={report} />
             {report.teaching_suggestions?.length > 0 && (
               <section className="panel teaching-suggestions">
                 <div className="panel-head"><h2>教学建议</h2></div>
@@ -633,7 +634,11 @@ function App({ currentUser, onLogout }) {
                       >
                         <span className={`tier-dot ${TIERS[key].tone}`} />
                         <span>{TIERS[key].title}</span>
-                        <small>{TIERS[key].subtitle}</small>
+                        <small>
+                          {TIERS[key].subtitle}
+                          {report.student_tier_list?.[key]?.student_count != null &&
+                            ` · ${report.student_tier_list[key].student_count} 人`}
+                        </small>
                         <em>
                           {tierQuestions.length - approved
                             ? `${tierQuestions.length - approved} 待审`
@@ -665,6 +670,7 @@ function App({ currentUser, onLogout }) {
                 {currentQuestion ? (
                   <QuestionEditor
                     question={currentQuestion}
+                    typeLocked={Boolean(report.question_alignment)}
                     index={questionIndex}
                     total={questions.length}
                     illustrationState={illustrationState}
@@ -770,6 +776,70 @@ function App({ currentUser, onLogout }) {
   );
 }
 
+function batchProvenance(summary) {
+  const excluded = summary.submitted_count - summary.valid_count;
+  if ((summary.pages_per_submission || 1) === 1)
+    return `提交 ${summary.submitted_count} 份 · 有效 ${summary.valid_count} 份 · 未纳入统计 ${excluded} 份`;
+  const orphan = summary.unattributed_page_count ? ` · ${summary.unattributed_page_count} 页未能归属学生` : "";
+  return `识别 ${summary.submitted_count} 名学生 · 有效 ${summary.valid_count} 人 · 未纳入统计 ${excluded} 人 · 共 ${summary.page_count} 页，每份 ${summary.pages_per_submission} 页${orphan}`;
+}
+
+function percent(value) {
+  return `${Math.round(Number(value) * 100)}%`;
+}
+
+// Tier membership is computed from each student's accuracy, not by the model.
+function TierRoster({ report }) {
+  const tiers = report.student_tier_list;
+  const rule = report.batch_summary?.tier_rule;
+  if (!rule || !tiers) return null;
+  const unclassified = report.batch_summary.unclassified_students || [];
+  const ranges = {
+    A: `正确率 ≥ ${percent(rule.A_min)}`,
+    B: `${percent(rule.C_below)} ≤ 正确率 < ${percent(rule.A_min)}`,
+    C: `正确率 < ${percent(rule.C_below)}`,
+  };
+  return (
+    <section className="panel tier-roster">
+      <div className="panel-head">
+        <div>
+          <h2>学生分层</h2>
+          <p>按每名学生的正确率划分，无法判断的答案不计入</p>
+        </div>
+      </div>
+      <div className="panel-body">
+        {Object.keys(TIERS).map((key) => {
+          const tier = tiers[key] || {};
+          const ids = tier.student_ids || [];
+          const anonymous = (tier.student_count || 0) - ids.length;
+          return (
+            <div className="roster-tier" key={key}>
+              <div className="roster-head">
+                <span className={`tier-dot ${TIERS[key].tone}`} />
+                <b>{TIERS[key].title} · {TIERS[key].subtitle}</b>
+                <small>{ranges[key]}</small>
+                <strong>{tier.student_count ?? 0} 人</strong>
+              </div>
+              {ids.length > 0 || anonymous > 0 ? (
+                <ul className="roster-ids" aria-label={`${TIERS[key].title}学号`}>
+                  {ids.map((id) => <li key={id}>{id}</li>)}
+                  {anonymous > 0 && <li className="muted">另 {anonymous} 人未识别学号</li>}
+                </ul>
+              ) : <p className="roster-empty">本层暂无学生</p>}
+            </div>
+          );
+        })}
+        {unclassified.length > 0 && (
+          <details className="roster-unclassified">
+            <summary>未纳入分层 {unclassified.length} 人</summary>
+            <ul>{unclassified.map((student) => <li key={student.student_id}><b>{student.student_id}</b>{student.reason}</li>)}</ul>
+          </details>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function Metric({ label, value, hint, tone = "" }) {
   return (
     <div className={`metric ${tone}`}>
@@ -782,6 +852,7 @@ function Metric({ label, value, hint, tone = "" }) {
 
 function QuestionEditor({
   question,
+  typeLocked,
   index,
   total,
   illustrationState,
@@ -830,6 +901,8 @@ function QuestionEditor({
             题型
             <select
               value={draft.question_type}
+              disabled={typeLocked}
+              title={typeLocked ? "题型与原作业逐题对应，不能修改" : undefined}
               onChange={(event) =>
                 onChange({
                   question_type: event.target.value,
@@ -839,6 +912,7 @@ function QuestionEditor({
               }
             >
               <option>选择题</option>
+              <option>判断题</option>
               <option>填空题</option>
               <option>解答题</option>
             </select>
@@ -874,7 +948,8 @@ function QuestionEditor({
           <div className="field">
             <span className="label">选项</span>
             <div className="options-grid">
-              {[0, 1, 2, 3].map((optionIndex) => (
+              {/* Aligned questions keep the original option count. */}
+              {Array.from({ length: typeLocked ? draft.options.length : Math.max(4, draft.options.length) }, (_, optionIndex) => optionIndex).map((optionIndex) => (
                 <input
                   key={optionIndex}
                   aria-label={`选项 ${String.fromCharCode(65 + optionIndex)}`}
