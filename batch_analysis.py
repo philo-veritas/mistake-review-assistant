@@ -1,4 +1,8 @@
-"""Small, resumable requests for one-page homework batches."""
+"""Small, resumable requests for class homework batches.
+
+Each uploaded image is one page item. With several pages per submission the
+pages are graded independently and grouped by the student ID in their header.
+"""
 from __future__ import annotations
 
 import asyncio
@@ -20,11 +24,20 @@ import ai_usage
 from app_logging import exception_details, log_event
 from providers import AnalysisContext, OpenAIAnalysisProvider
 from providers.protocol import ProviderConfigurationError, ProviderError, ProviderResponseError
-from providers.batch_report import aggregate_results
+from providers.batch_report import (
+    MAX_PAGES,
+    aggregate_results,
+    build_submissions,
+    normalize_student_id,
+    template_alignment,
+)
+from providers.openai_provider import assemble_aligned_report
 
 router = APIRouter(prefix="/api/analysis-jobs")
-MAX_FILES = 60
+MAX_FILES = 300
 MAX_BATCH_SIZE = 4
+MAX_MANIFEST_BYTES = 256 * 1024
+REPORT_PARTS = ("A", "B", "C", "suggestions")
 MAX_IMAGE_BYTES = 1_000_000
 MAX_BODY_BYTES = 10 * 1024 * 1024
 MODEL_SLOTS = asyncio.Semaphore(2)
@@ -131,9 +144,29 @@ def _image(value: Any) -> str:
     return value
 
 
+def _number(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError
+    return float(value)
+
+
+def _tier_rule(value: Any) -> dict[str, float]:
+    if value is None:
+        return {}
+    try:
+        if not isinstance(value, dict):
+            raise ValueError
+        rule = {"A_min": _number(value["A_min"]), "C_below": _number(value["C_below"])}
+        if not 0 < rule["C_below"] <= rule["A_min"] <= 1:
+            raise ValueError
+    except (KeyError, ValueError):
+        raise HTTPException(400, "分层阈值无效：需满足 0 < C 层上限 ≤ A 层下限 ≤ 100%。") from None
+    return rule
+
+
 @router.post("", status_code=201)
 async def create_job(request: Request, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> dict[str, Any]:
-    data = await _body(request, 64 * 1024)
+    data = await _body(request, MAX_MANIFEST_BYTES)
     try:
         meta = Metadata.model_validate(data.get("meta")).model_dump()
         files = data.get("files")
@@ -143,9 +176,15 @@ async def create_job(request: Request, user: dict[str, Any] = Depends(auth.requi
         if any(not isinstance(name, str) or not name.strip() or len(name) > 240 for name in names):
             raise ValueError
     except (ValidationError, ValueError):
-        raise HTTPException(400, "请填写班级信息，并选择 1 至 60 张作业图片。") from None
-    job = await batch_store.create(meta, names, user["id"])
-    log_event(logging.INFO, "batch.created", job_id=job["id"], image_count=len(names))
+        raise HTTPException(400, f"请填写班级信息，并选择 1 至 {MAX_FILES} 张作业图片。") from None
+    pages = data.get("pages_per_submission", 1)
+    if type(pages) is not int or not 1 <= pages <= MAX_PAGES:
+        raise HTTPException(400, f"每份作业页数需为 1 至 {MAX_PAGES}。")
+    if len(names) < pages:
+        raise HTTPException(400, f"图片数量少于每份页数，至少需要 {pages} 张。")
+    rule = _tier_rule(data.get("tier_rule"))
+    job = await batch_store.create(meta, names, user["id"], pages_per_submission=pages, tier_rule=rule)
+    log_event(logging.INFO, "batch.created", job_id=job["id"], image_count=len(names), page_count=pages)
     return _public(job)
 
 
@@ -161,8 +200,10 @@ async def analyze_batch(job_id: str, request: Request, user: dict[str, Any] = De
         _editable(job)
         data = await _body(request)
         supplied = data.get("items")
-        if not isinstance(supplied, list) or not 1 <= len(supplied) <= MAX_BATCH_SIZE:
-            raise HTTPException(400, "每批请发送 1 至 4 张图片。")
+        page_count = job.get("pages_per_submission", 1)
+        limit = MAX_BATCH_SIZE if job["template"] else page_count
+        if not isinstance(supplied, list) or not 1 <= len(supplied) <= limit:
+            raise HTTPException(400, f"每批请发送 1 至 {MAX_BATCH_SIZE} 张图片。" if job["template"] else f"请先发送 {page_count} 张图片建立题目模板。")
         items = {item["id"]: item for item in job["items"]}
         images = []
         for entry in supplied:
@@ -179,12 +220,18 @@ async def analyze_batch(job_id: str, request: Request, user: dict[str, Any] = De
         if any(items[image["id"]]["status"] not in {"pending", "failed", "needs_review"} for image in images):
             raise HTTPException(409, "本批包含已完成或已排除的图片，请刷新进度。")
         if not job["template"]:
-            first = next((item for item in job["items"] if item["status"] != "excluded"), None)
-            if len(images) != 1 or not first or images[0]["id"] != first["id"]:
-                raise HTTPException(400, "请先发送第一张完整作业，建立题目模板。")
+            # The first N usable pages define the questions; they need not be one student's.
+            candidates = [item["id"] for item in job["items"] if item["status"] != "excluded"][:page_count]
+            if len(candidates) < page_count:
+                raise HTTPException(409, f"可用图片不足 {page_count} 张，无法建立题目模板。")
+            if sorted(image["id"] for image in images) != sorted(candidates):
+                raise HTTPException(400, "请先发送第一张完整作业，建立题目模板。" if page_count == 1
+                                    else f"请先发送前 {page_count} 张图片，建立覆盖全部页面的题目模板。")
         for image in images:
-            items[image["id"]].update(status="processing", reason="", questions=[], name=image["name"])
+            items[image["id"]].update(status="processing", reason="", questions=[], name=image["name"],
+                                      student_id="", page=None, student_id_edited=False)
         job.update(status="analyzing", error="")
+        job.pop("report_drafts", None)
         context = AnalysisContext(**job["meta"])
         started = monotonic()
         item_ids = [image["id"] for image in images]
@@ -199,10 +246,10 @@ async def analyze_batch(job_id: str, request: Request, user: dict[str, Any] = De
                 stage = "template"
                 async with MODEL_SLOTS:
                     with ai_usage.scope(task_type="teacher_batch", task_id=job_id):
-                        template = await provider.build_homework_template(images[0], context)
+                        template = await provider.build_homework_template(images, context, page_count)
                 job["template"] = template
                 log_event(logging.INFO, "batch.template_ready", job_id=job_id,
-                          question_count=len(template["questions"]))
+                          question_count=len(template["questions"]), page_count=page_count)
                 job["meta"]["homework_topic"] = context.homework_topic or template["homework_topic"]
                 context = AnalysisContext(**job["meta"])
                 stage = "save_template"
@@ -213,7 +260,7 @@ async def analyze_batch(job_id: str, request: Request, user: dict[str, Any] = De
                     results = await provider.grade_homework_batch(images, job["template"], context)
             stage = "apply_results"
             for result in results:
-                items[result["id"]].update(result)
+                items[result["id"]].update({**result, "student_id": normalize_student_id(result.get("student_id"))})
         except ProviderError as exc:
             log_event(logging.WARNING, "batch.failed", job_id=job_id, item_ids=item_ids,
                       stage=stage, **exception_details(exc))
@@ -241,19 +288,35 @@ async def analyze_batch(job_id: str, request: Request, user: dict[str, Any] = De
 
 
 @router.patch("/{job_id}/items/{item_id}")
-async def exclude_item(job_id: str, item_id: str, request: Request, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> dict[str, Any]:
+async def update_item(job_id: str, item_id: str, request: Request, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> dict[str, Any]:
     async with _lock(job_id):
         job = await _get(job_id, user["id"])
         _editable(job)
         data = await _body(request, 1024)
-        if data.get("action") != "exclude":
+        action = data.get("action")
+        if action not in {"exclude", "assign_student"}:
             raise HTTPException(400, "无效操作。")
         item = next((item for item in job["items"] if item["id"] == item_id), None)
         if item is None:
             raise HTTPException(404, "图片不存在。")
-        if item["status"] in {"valid", "processing"}:
+        if item["status"] == "processing":
             raise HTTPException(409, "该图片已完成或正在处理。")
-        item.update(status="excluded", reason="教师已排除，不计入统计。", questions=[])
+        if action == "exclude":
+            # A graded page may be dropped only while its student's submission
+            # is unusable, such as a duplicated page or a wrong student ID.
+            if item["status"] == "valid":
+                submission = next((s for s in job["submissions"] if item_id in s["item_ids"]), None)
+                if submission is None or submission["status"] == "valid":
+                    raise HTTPException(409, "该图片已完成或正在处理。")
+            item.update(status="excluded", reason="教师已排除，不计入统计。", questions=[])
+        else:
+            if item["status"] != "valid":
+                raise HTTPException(409, "只能为已完成批改的页面填写学号。")
+            student_id = normalize_student_id(data.get("student_id"))
+            if not student_id:
+                raise HTTPException(400, "学号只能包含 1 至 32 位数字、字母、下划线或连字符。")
+            item.update(student_id=student_id, student_id_edited=True)
+        job.pop("report_drafts", None)
         await batch_store.save(job)
         return _public(job)
 
@@ -264,7 +327,8 @@ async def finalize_job(job_id: str, user: dict[str, Any] = Depends(auth.require_
         job = await _get(job_id, user["id"])
         if job["status"] == "completed":
             return _public(job)
-        if not job["template"] or not any(item["status"] == "valid" for item in job["items"]):
+        submissions = build_submissions(job["items"], job["template"], job.get("pages_per_submission", 1))
+        if not job["template"] or not any(submission["status"] == "valid" for submission in submissions):
             raise HTTPException(409, "至少需要一份有效作业才能生成报告。")
         if any(item["status"] in {"pending", "processing"} for item in job["items"]):
             raise HTTPException(409, "仍有图片待处理，请继续上传或排除后生成报告。")
@@ -275,13 +339,18 @@ async def finalize_job(job_id: str, user: dict[str, Any] = Depends(auth.require_
         try:
             await batch_store.save(job)
             stage = "aggregate"
-            aggregate = aggregate_results(job["template"], job["items"])
+            aggregate = aggregate_results(job["template"], submissions, job.get("tier_rule"), job["items"])
+            context = AnalysisContext(**job["meta"])
             stage = "report"
-            async with MODEL_SLOTS:
-                with ai_usage.scope(task_type="teacher_batch", task_id=job_id):
-                    report = await _provider().generate_batch_report(job["template"], aggregate, AnalysisContext(**job["meta"]))
+            if template_alignment(job["template"]):
+                report = await _aligned_report(job, aggregate, context)
+            else:
+                async with MODEL_SLOTS:
+                    with ai_usage.scope(task_type="teacher_batch", task_id=job_id):
+                        report = await _provider().generate_batch_report(job["template"], aggregate, context)
             report["batch_job_id"] = job["id"]
             stage = "save_report"
+            job.pop("report_drafts", None)
             job = await batch_store.complete(job, report)
         except asyncio.CancelledError:
             log_event(logging.WARNING, "batch.report_cancelled", job_id=job_id, stage=stage)
@@ -292,8 +361,43 @@ async def finalize_job(job_id: str, user: dict[str, Any] = Depends(auth.require_
             raise
         except Exception as exc:
             log_event(logging.ERROR, "batch.report_failed", job_id=job_id, stage=stage, **exception_details(exc))
-            job.update(status="ready", error="报告生成暂未完成，已保留批改结果，请重试生成。")
+            job.update(status="ready", error="报告生成暂未完成，已保留批改结果及已生成的层级，请重试生成。")
             await batch_store.save(job)
         log_event(logging.INFO, "batch.report_finished", job_id=job_id, status=job["status"],
                   elapsed_ms=round((monotonic() - started) * 1000))
         return _public(job)
+
+
+async def _aligned_report(job: dict[str, Any], aggregate: dict[str, Any], context: AnalysisContext) -> dict[str, Any]:
+    """Generate each tier separately; finished parts survive a failed retry.
+
+    One request for every question of three tiers risks truncation once the
+    homework has more than a few questions.
+    """
+    provider = _provider()
+    drafts = job.setdefault("report_drafts", {})
+    missing = [part for part in REPORT_PARTS if part not in drafts]
+
+    async def generate(part: str) -> Any:
+        async with MODEL_SLOTS:
+            with ai_usage.scope(task_type="teacher_batch", task_id=job["id"]):
+                if part == "suggestions":
+                    return await provider.generate_teaching_suggestions(job["template"], aggregate, context)
+                return await provider.generate_tier_questions(part, job["template"], aggregate, context)
+
+    results = await asyncio.gather(*(generate(part) for part in missing), return_exceptions=True)
+    failures = []
+    for part, result in zip(missing, results):
+        if isinstance(result, BaseException):
+            failures.append(result)
+        else:
+            drafts[part] = result
+    log_event(logging.INFO, "batch.report_parts", job_id=job["id"], generated=[p for p in missing if p in drafts],
+              failed=[p for p in missing if p not in drafts])
+    if failures:
+        await batch_store.save(job)
+        cancelled = next((exc for exc in failures if isinstance(exc, asyncio.CancelledError)), None)
+        raise cancelled or failures[0]
+    return assemble_aligned_report(
+        job["template"], aggregate, context, {key: drafts[key] for key in ("A", "B", "C")}, drafts["suggestions"],
+    )

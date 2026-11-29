@@ -196,6 +196,16 @@ async def update_case(case_id: str, report: dict[str, Any], status: str = "revie
                 return None
             current_report = json.loads(row["report_json"])
             next_report = json.loads(json.dumps(report))
+            # A batch report mirrors the original homework question by question;
+            # edits may change wording but not the per-question type sequence.
+            alignment = current_report.get("question_alignment")
+            if alignment:
+                from providers.teacher_report import alignment_mismatch  # providers import auth, which imports this module
+                next_report["question_alignment"] = alignment
+                for tier in ("A", "B", "C"):
+                    questions = next_report.get("layered_homework", {}).get(tier, {}).get("questions", [])
+                    if alignment_mismatch(questions, alignment):
+                        raise ValueError("layered homework must mirror the original question types")
             # Image fields belong to the illustration endpoints. A report
             # snapshot submitted during generation must not replace a new image.
             for tier, layer in next_report.get("layered_homework", {}).items():

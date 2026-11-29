@@ -21,13 +21,47 @@ from providers.protocol import ProviderError, ProviderResponseError
 
 TEMPLATE = {
     "homework_topic": "整数加减法",
+    "page_count": 1,
     "questions": [
-        {"id": "q1", "stem": "1 + 2 = ?", "options": [], "knowledge_point": "整数加法",
+        {"id": "q1", "question_type": "填空题", "page": 1, "stem": "1 + 2 = ?", "options": [], "knowledge_point": "整数加法",
          "reference_answer": "3", "answer_explanation": "1 加 2 得 3。"},
-        {"id": "q2", "stem": "3 - 1 = ?", "options": [], "knowledge_point": "整数减法",
+        {"id": "q2", "question_type": "填空题", "page": 1, "stem": "3 - 1 = ?", "options": [], "knowledge_point": "整数减法",
          "reference_answer": "2", "answer_explanation": "3 减 1 得 2。"},
     ],
 }
+
+# Two pages: a choice question on page 1, a fill-in question on page 2.
+TWO_PAGE_TEMPLATE = {
+    "homework_topic": "整数加减法",
+    "page_count": 2,
+    "questions": [
+        {"id": "q1", "question_type": "选择题", "page": 1, "stem": "1 + 2 = ?", "options": ["2", "3", "4"],
+         "knowledge_point": "整数加法", "reference_answer": "B", "answer_explanation": "1 加 2 得 3。"},
+        {"id": "q2", "question_type": "填空题", "page": 2, "stem": "3 - 1 = ?", "options": [],
+         "knowledge_point": "整数减法", "reference_answer": "2", "answer_explanation": "3 减 1 得 2。"},
+    ],
+}
+
+
+def variants(template: dict, tier: str) -> list[dict]:
+    return [
+        {"question_type": question["question_type"], "question_content": f"{tier} 层变式：{question['stem']}",
+         "options": [f"选项{i}" for i in range(len(question["options"]))] if question["question_type"] == "选择题" else [],
+         "answer": "略", "analysis": "略", "knowledge_point": question["knowledge_point"], "difficulty": 3}
+        for question in template["questions"]
+    ]
+
+
+def page(item_id: str, student_id: str, page_number: int, verdict: str = "correct", *,
+         template: dict = TWO_PAGE_TEMPLATE) -> dict:
+    return {
+        "id": item_id, "status": "valid", "reason": "", "student_id": student_id, "page": page_number,
+        "questions": [
+            {"question_id": question["id"], "status": verdict, "student_answer": "3",
+             "error_reason": "运算符号看错" if verdict == "wrong" else ""}
+            for question in template["questions"] if question["page"] == page_number
+        ],
+    }
 
 
 def result(item_id: str, *verdicts: str, status: str = "valid", reason: str = "") -> dict:
@@ -61,6 +95,8 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
         self.provider.build_homework_template.return_value = copy.deepcopy(TEMPLATE)
         self.provider.grade_homework_batch.side_effect = self.grade
         self.provider.generate_batch_report.side_effect = self.report
+        self.provider.generate_tier_questions.side_effect = lambda tier, template, aggregate, context: variants(template, tier)
+        self.provider.generate_teaching_suggestions.return_value = ["先复盘计算步骤。"]
         provider_patch = patch.object(batch_analysis, "_provider", return_value=self.provider)
         provider_patch.start()
         self.addCleanup(provider_patch.stop)
@@ -78,10 +114,18 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
         report["report_title"] = f"{context.class_name} · {context.homework_topic}学情分析"
         return report
 
-    async def create(self, count: int = 3, topic: str = "") -> dict:
+    async def grade_pages(self, images: list[dict], template: dict, context) -> list[dict]:
+        return [copy.deepcopy(self.outcomes[image["id"]]) for image in images]
+
+    def report_calls(self) -> int:
+        return (self.provider.generate_tier_questions.await_count + self.provider.generate_teaching_suggestions.await_count
+                + self.provider.generate_batch_report.await_count)
+
+    async def create(self, count: int = 3, topic: str = "", **options) -> dict:
         response = await self.client.post("/api/analysis-jobs", json={
             "meta": {"class_name": "六年级测试班", "homework_topic": topic},
             "files": [{"name": f"作业-{i}.png"} for i in range(1, count + 1)],
+            **options,
         })
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()
@@ -159,12 +203,12 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
             return connection.execute("SELECT COUNT(*) FROM analysis_batches").fetchone()[0]
 
     async def test_large_manifests_are_metadata_only_and_enforce_caps(self) -> None:
-        for count in (40, 60):
+        for count in (40, batch_analysis.MAX_FILES):
             job = await self.create(count)
             self.assertEqual(job["counts"]["pending"], count)
             self.assertEqual(job["counts"]["total"], count)
             self.assertEqual(len({item["id"] for item in job["items"]}), count)
-        for count in (0, 61):
+        for count in (0, batch_analysis.MAX_FILES + 1):
             response = await self.client.post("/api/analysis-jobs", json={
                 "meta": {"class_name": "测试班"}, "files": [{"name": "作业.png"}] * count,
             })
@@ -204,7 +248,7 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
         self.provider.build_homework_template.side_effect = None
         replaced = (await self.submit(job, "1", image=self.replacement)).json()
         self.assertEqual(replaced["counts"]["valid"], 1)
-        self.assertEqual(self.provider.build_homework_template.await_args.args[0]["url"], self.replacement)
+        self.assertEqual(self.provider.build_homework_template.await_args.args[0][0]["url"], self.replacement)
 
     async def test_excluding_bad_first_image_uses_next_image_as_template(self) -> None:
         job = await self.create(2, topic="教师指定主题")
@@ -215,7 +259,7 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
         processed = (await self.submit(job, "2")).json()
         self.assertEqual(processed["counts"]["excluded"], 1)
         self.assertEqual(processed["counts"]["valid"], 1)
-        self.assertEqual(self.provider.build_homework_template.await_args.args[0]["id"], "2")
+        self.assertEqual(self.provider.build_homework_template.await_args.args[0][0]["id"], "2")
         completed = (await self.finalize(job)).json()
         case = await case_store.get_case(completed["case_id"])
         self.assertEqual(case["homework_topic"], "教师指定主题")
@@ -251,8 +295,12 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(summary["needs_review_count"], 1)
         self.assertEqual(summary["unreadable_count"], 1)
         self.assertEqual(summary["unanswered_count"], 1)
-        self.assertTrue(all(tier["student_count"] is None for tier in case["report"]["student_tier_list"].values()))
-        self.provider.generate_batch_report.assert_awaited_once()
+        # Accuracy 1/1, 0/2 and 1/2 against the default 85% / 60% thresholds.
+        tiers = case["report"]["student_tier_list"]
+        self.assertEqual({key: tier["student_count"] for key, tier in tiers.items()}, {"A": 1, "B": 0, "C": 2})
+        self.assertEqual(self.provider.generate_tier_questions.await_count, 3)
+        self.provider.generate_teaching_suggestions.assert_awaited_once()
+        self.provider.generate_batch_report.assert_not_awaited()
 
     async def test_batch_service_failure_preserves_previous_facts(self) -> None:
         job = await self.create(3)
@@ -273,7 +321,7 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.finalize(job)).status_code, 409)
         await self.submit(job, "1")
         self.assertEqual((await self.finalize(job)).status_code, 409)
-        self.provider.generate_batch_report.assert_not_awaited()
+        self.assertEqual(self.report_calls(), 0)
         self.assertEqual(await case_store.list_cases(), [])
         await self.exclude(job, "2")
         self.assertEqual((await self.finalize(job)).json()["status"], "completed")
@@ -288,18 +336,19 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
         job = await self.create(1)
         await self.submit(job, "1")
         facts = (await self.fetch(job))["items"]
-        self.provider.generate_batch_report.side_effect = ProviderResponseError("invalid report")
+        self.provider.generate_teaching_suggestions.side_effect = ProviderResponseError("invalid report")
         failed = (await self.finalize(job)).json()
         self.assertEqual(failed["status"], "ready")
         self.assertTrue(failed["error"])
         self.assertEqual(failed["items"], facts)
         self.assertEqual(await case_store.list_cases(), [])
-        self.provider.generate_batch_report.side_effect = self.report
+        self.provider.generate_teaching_suggestions.side_effect = None
         completed = (await self.finalize(job)).json()
         repeated = (await self.finalize(job)).json()
         self.assertEqual(repeated["case_id"], completed["case_id"])
         self.assertEqual(len(await case_store.list_cases()), 1)
-        self.assertEqual(self.provider.generate_batch_report.await_count, 2)
+        self.assertEqual(self.provider.generate_teaching_suggestions.await_count, 2)
+        self.assertEqual(self.provider.generate_tier_questions.await_count, 3)
         self.provider.grade_homework_batch.assert_awaited_once()
         self.assertEqual((await self.submit(job, "1")).status_code, 409)
         self.assertEqual((await self.exclude(job, "1")).status_code, 409)
@@ -360,7 +409,7 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(recovered["status"], "completed")
         self.assertIsNotNone(await case_store.get_case(recovered["case_id"]))
         self.assertEqual((await self.finalize(job)).json()["case_id"], recovered["case_id"])
-        self.provider.generate_batch_report.assert_awaited_once()
+        self.assertEqual(self.report_calls(), 4)
 
     async def test_model_concurrency_is_limited_to_two_across_jobs(self) -> None:
         jobs = [await self.create(2) for _ in range(3)]
@@ -455,7 +504,7 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post(endpoint, content=oversized_body(), headers={"Content-Type": "application/json"})
         self.assertEqual(response.status_code, 413)
         self.assertEqual(await self.fetch(job), job)
-        response = await self.client.post("/api/analysis-jobs", content=b" " * (64 * 1024 + 1))
+        response = await self.client.post("/api/analysis-jobs", content=b" " * (batch_analysis.MAX_MANIFEST_BYTES + 1))
         self.assertEqual(response.status_code, 413)
         self.assertEqual(self.stored_job_count(), 1)
         self.provider.build_homework_template.assert_not_awaited()
@@ -509,6 +558,164 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.fetch(job), before)
         self.provider.build_homework_template.assert_not_awaited()
         self.provider.grade_homework_batch.assert_not_awaited()
+
+
+    async def test_legacy_template_without_types_keeps_single_report_call(self) -> None:
+        legacy = copy.deepcopy(TEMPLATE)
+        for question in legacy["questions"]:
+            question.pop("question_type")
+        self.provider.build_homework_template.return_value = legacy
+        job = await self.create(1)
+        await self.submit(job, "1")
+        completed = (await self.finalize(job)).json()
+        self.assertEqual(completed["status"], "completed")
+        self.provider.generate_batch_report.assert_awaited_once()
+        self.provider.generate_tier_questions.assert_not_awaited()
+
+    async def test_create_validates_pages_and_tier_thresholds(self) -> None:
+        for options in (
+            {"pages_per_submission": 0}, {"pages_per_submission": 7}, {"pages_per_submission": "2"},
+            {"pages_per_submission": True}, {"pages_per_submission": 4},
+            {"tier_rule": {"A_min": 0.5, "C_below": 0.6}}, {"tier_rule": {"A_min": 1.2, "C_below": 0.6}},
+            {"tier_rule": {"A_min": 0.9, "C_below": 0}}, {"tier_rule": {"A_min": True, "C_below": 0.6}},
+            {"tier_rule": {"A_min": 0.9}}, {"tier_rule": [0.9, 0.6]},
+        ):
+            with self.subTest(options=options):
+                response = await self.client.post("/api/analysis-jobs", json={
+                    "meta": {"class_name": "测试班"}, "files": [{"name": "作业.png"}] * 3, **options,
+                })
+                self.assertEqual(response.status_code, 400, response.text)
+        job = await self.create(4, pages_per_submission=2, tier_rule={"A_min": 0.9, "C_below": 0.5})
+        self.assertEqual(self.stored_job_count(), 1)
+        self.assertEqual(job["pages_per_submission"], 2)
+        self.assertEqual(job["tier_rule"], {"A_min": 0.9, "C_below": 0.5})
+        self.assertEqual(job["submission_counts"]["total"], 0)
+
+    async def test_multi_page_pages_are_grouped_by_header_student_id_in_any_order(self) -> None:
+        self.provider.build_homework_template.return_value = copy.deepcopy(TWO_PAGE_TEMPLATE)
+        self.provider.grade_homework_batch.side_effect = self.grade_pages
+        job = await self.create(6, pages_per_submission=2)
+        self.assertEqual((await self.submit(job, "1")).status_code, 400)
+        self.outcomes = {
+            "1": page("1", "2024001", 1), "2": page("2", "2024001", 2, "wrong"),
+            "3": page("3", "2024002", 2), "4": page("4", "2024002", 1),
+            "5": page("5", "２０２４００３", 1, "wrong"), "6": page("6", "2024003", 2, "wrong"),
+        }
+        first = (await self.submit(job, "1", "2")).json()
+        images, _, page_count = self.provider.build_homework_template.await_args.args
+        self.assertEqual([image["id"] for image in images], ["1", "2"])
+        self.assertEqual(page_count, 2)
+        self.assertEqual(first["submission_counts"]["valid"], 1)
+        self.assertEqual(first["submissions"][0]["student_id"], "2024001")
+        await self.submit(job, "3", "4", "5", "6")
+        graded = await self.fetch(job)
+        self.assertEqual(graded["counts"]["valid"], 6)
+        self.assertEqual(graded["submission_counts"], {"total": 3, "pending": 0, "processing": 0, "valid": 3,
+                                                       "needs_review": 0, "failed": 0, "excluded": 0})
+        self.assertEqual({s["student_id"]: s["item_ids"] for s in graded["submissions"]},
+                         {"2024001": ["1", "2"], "2024002": ["4", "3"], "2024003": ["5", "6"]})
+        completed = (await self.finalize(job)).json()
+        report = (await case_store.get_case(completed["case_id"]))["report"]
+        self.assertEqual(report["overall_data_overview"]["total_students"], 3)
+        tiers = report["student_tier_list"]
+        self.assertEqual(tiers["A"]["student_ids"], ["2024002"])
+        self.assertEqual(tiers["B"]["student_ids"], [])
+        self.assertEqual(tiers["C"]["student_ids"], ["2024001", "2024003"])
+        self.assertEqual([tiers[key]["student_count"] for key in "ABC"], [1, 0, 2])
+        summary = report["batch_summary"]
+        self.assertEqual((summary["page_count"], summary["valid_count"], summary["pages_per_submission"]), (6, 3, 2))
+        for key in "ABC":
+            questions = report["layered_homework"][key]["questions"]
+            self.assertEqual([q["question_type"] for q in questions], ["选择题", "填空题"])
+            self.assertEqual(len(questions[0]["options"]), 3)
+        self.assertEqual(report["question_alignment"][0], {"template_question_id": "q1", "question_type": "选择题", "option_count": 3})
+        evidence = self.provider.generate_tier_questions.await_args.args[2]
+        self.assertIn("2024001", json.dumps(evidence))  # the aggregate itself keeps IDs; the provider strips them
+
+    async def test_duplicate_missing_and_unreadable_ids_need_review_until_teacher_fixes_them(self) -> None:
+        self.provider.build_homework_template.return_value = copy.deepcopy(TWO_PAGE_TEMPLATE)
+        self.provider.grade_homework_batch.side_effect = self.grade_pages
+        job = await self.create(6, pages_per_submission=2)
+        self.outcomes = {
+            "1": page("1", "s1", 1), "2": page("2", "s1", 2),
+            "3": page("3", "s2", 1), "4": page("4", "s2", 1), "5": page("5", "", 2),
+            "6": {"id": "6", "status": "needs_review", "reason": "图片不清晰", "student_id": "s3", "page": 1, "questions": []},
+        }
+        await self.submit(job, "1", "2")
+        await self.submit(job, "3", "4", "5", "6")
+        graded = await self.fetch(job)
+        by_key = {s["id"]: s for s in graded["submissions"]}
+        self.assertEqual(by_key["sid:s1"]["status"], "valid")
+        self.assertEqual(by_key["sid:s2"]["status"], "needs_review")
+        self.assertIn("第 1 页重复", by_key["sid:s2"]["reason"])
+        self.assertIn("未识别到页眉学号", by_key["page:5"]["reason"])
+        self.assertIn("第 1 页：图片不清晰", by_key["sid:s3"]["reason"])
+        self.assertEqual((await self.exclude(job, "1")).status_code, 409)
+        self.assertEqual((await self.exclude(job, "4")).status_code, 200)
+        self.assertIn("缺少第 2 页", {s["id"]: s for s in (await self.fetch(job))["submissions"]}["sid:s2"]["reason"])
+        def assign(item_id: str, value: str):
+            return self.client.patch(f"/api/analysis-jobs/{job['id']}/items/{item_id}",
+                                     json={"action": "assign_student", "student_id": value})
+        self.assertEqual((await assign("5", "s2 ？")).status_code, 400)
+        self.assertEqual((await assign("6", "s3")).status_code, 409)
+        fixed = (await assign("5", " ｓ2 ")).json()
+        self.assertEqual(fixed["items"][4]["student_id"], "s2")
+        self.assertTrue(fixed["items"][4]["student_id_edited"])
+        self.assertEqual(fixed["submission_counts"]["valid"], 2)
+        self.assertEqual(fixed["submission_counts"]["needs_review"], 1)
+        completed = (await self.finalize(job)).json()
+        report = (await case_store.get_case(completed["case_id"]))["report"]
+        self.assertEqual(report["overall_data_overview"]["total_students"], 2)
+        self.assertEqual(report["batch_summary"]["unclassified_students"],
+                         [{"student_id": "s3", "status": "needs_review", "reason": "第 1 页：图片不清晰"}])
+        self.assertEqual(report["batch_summary"]["excluded_page_count"], 1)
+
+    async def test_failed_tier_is_regenerated_alone_and_edits_discard_stale_drafts(self) -> None:
+        job = await self.create(2)
+        await self.submit(job, "1")
+        calls: list[str] = []
+
+        async def flaky(tier, template, aggregate, context):
+            calls.append(tier)
+            if tier == "B" and calls.count("B") == 1:
+                raise ProviderResponseError("分层练习与原作业不一致：题量应为 2 题", code="invalid_response")
+            return variants(template, tier)
+
+        self.provider.generate_tier_questions.side_effect = flaky
+        await self.submit(job, "2")
+        with self.assertLogs("mistake_review", level="INFO"):
+            failed = (await self.finalize(job)).json()
+        self.assertEqual(failed["status"], "ready")
+        self.assertIn("已生成的层级", failed["error"])
+        self.assertEqual(sorted((await batch_store.get(job["id"]))["report_drafts"]), ["A", "C", "suggestions"])
+        completed = (await self.finalize(job)).json()
+        self.assertEqual(completed["status"], "completed")
+        self.assertEqual(sorted(calls), ["A", "B", "B", "C"])
+        self.provider.generate_teaching_suggestions.assert_awaited_once()
+        self.assertNotIn("report_drafts", await batch_store.get(job["id"]))
+
+    async def test_aligned_case_rejects_edits_that_change_question_types(self) -> None:
+        job = await self.create(1)
+        await self.submit(job, "1")
+        case_id = (await self.finalize(job)).json()["case_id"]
+        report = (await case_store.get_case(case_id))["report"]
+        edited = copy.deepcopy(report)
+        edited["layered_homework"]["A"]["questions"][0]["question_content"] = "教师改写的题干"
+        response = await self.client.patch(f"/api/cases/{case_id}", json={"report": edited})
+        self.assertEqual(response.status_code, 200, response.text)
+        for mutate in (
+            lambda r: r["layered_homework"]["B"]["questions"][0].update(question_type="解答题"),
+            lambda r: r["layered_homework"]["C"]["questions"].pop(),
+            lambda r: r.pop("question_alignment") and r["layered_homework"]["A"]["questions"].append(
+                r["layered_homework"]["A"]["questions"][0]),
+        ):
+            changed = copy.deepcopy(report)
+            mutate(changed)
+            response = await self.client.patch(f"/api/cases/{case_id}", json={"report": changed})
+            self.assertEqual(response.status_code, 400, response.text)
+        stored = (await case_store.get_case(case_id))["report"]
+        self.assertEqual(stored["layered_homework"]["A"]["questions"][0]["question_content"], "教师改写的题干")
+        self.assertEqual(len(stored["layered_homework"]["C"]["questions"]), 2)
 
 
 if __name__ == "__main__":

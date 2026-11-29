@@ -47,6 +47,8 @@ def _cte(conn: sqlite3.Connection) -> str:
     raw = " UNION ALL ".join(sources) or "SELECT NULL AS id,NULL AS kind,NULL AS created_at,'{}' AS payload WHERE 0"
     # Project counts in SQLite before paging; a batch's linked analysis_case is
     # deliberately absent, and student image_count remains pages, never people.
+    # Multi-page batches persist student-level submission_counts; pages are not
+    # submissions. Older jobs without them keep one image per submission.
     return f"""WITH raw AS ({raw}), item_counts AS (
         SELECT r.id,
             COUNT(i.key) AS planned,
@@ -57,7 +59,17 @@ def _cte(conn: sqlite3.Connection) -> str:
             SUM(json_extract(i.value,'$.status')='processing') AS processing,
             SUM(json_extract(i.value,'$.status')='excluded') AS excluded
         FROM raw r LEFT JOIN json_each(r.payload,'$.items') i ON 1=1
-        WHERE r.kind='teacher' GROUP BY r.id
+        WHERE r.kind='teacher' AND json_type(r.payload,'$.submission_counts') IS NULL GROUP BY r.id
+        UNION ALL
+        SELECT r.id,
+            json_extract(r.payload,'$.submission_counts.total'),
+            json_extract(r.payload,'$.submission_counts.valid'),
+            json_extract(r.payload,'$.submission_counts.needs_review'),
+            json_extract(r.payload,'$.submission_counts.failed'),
+            json_extract(r.payload,'$.submission_counts.pending'),
+            json_extract(r.payload,'$.submission_counts.processing'),
+            json_extract(r.payload,'$.submission_counts.excluded')
+        FROM raw r WHERE r.kind='teacher' AND json_type(r.payload,'$.submission_counts') IS NOT NULL
     ), projected AS (
         SELECT r.id, r.kind AS account_type, r.created_at,
             json_extract(r.payload,'$.user_id') AS user_id,

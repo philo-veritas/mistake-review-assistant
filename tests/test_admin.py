@@ -176,6 +176,20 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         for params in ({"from": "2026-12-01", "to": "2026-01-01"}, {"from": "2020-01-01", "to": "2026-01-01"}):
             self.assertEqual((await self.client.get("/api/admin/usage", params=params)).status_code, 400)
 
+    async def test_multi_page_batches_count_students_not_pages(self) -> None:
+        job = await batch_store.create({"homework_topic": "两页作业"}, ["1", "2", "3", "4", "5"], self.teacher["id"],
+                                       pages_per_submission=2)
+        job["created_at"] = "2026-11-02T01:00:00+00:00"
+        for item, (student_id, page) in zip(job["items"], (("s1", 1), ("s1", 2), ("s2", 2), ("s2", 1), ("s3", 1))):
+            item.update(status="valid", student_id=student_id, page=page)
+        await batch_store.save(job)
+        with closing(auth._connect()) as conn, conn:
+            conn.execute("UPDATE analysis_batches SET created_at=? WHERE id=?", (job["created_at"], job["id"]))
+        summary = (await self.client.get("/api/admin/usage", params=self.dates)).json()["summary"]
+        self.assertEqual((summary["task_count"], summary["valid_count"], summary["attention_count"]), (1, 2, 1))
+        tasks = (await self.client.get(f"/api/admin/accounts/{self.teacher['id']}/tasks", params=self.dates)).json()["tasks"]
+        self.assertEqual((tasks[0]["planned"], tasks[0]["valid"], tasks[0]["needs_review"]), (3, 2, 1))
+
     async def test_pagination_and_global_totals_include_zero_usage(self) -> None:
         with closing(auth._connect()) as conn, conn:
             for index in range(25):

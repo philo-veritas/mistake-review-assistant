@@ -20,7 +20,7 @@ def template() -> dict:
     return {
         "homework_topic": PRIVATE_TEXT,
         "questions": [{
-            "id": "1", "stem": PRIVATE_TEXT, "options": [], "knowledge_point": PRIVATE_TEXT,
+            "id": "1", "question_type": "填空题", "stem": PRIVATE_TEXT, "options": [], "knowledge_point": PRIVATE_TEXT,
             "reference_answer": PRIVATE_TEXT, "answer_explanation": PRIVATE_TEXT,
         }],
     }

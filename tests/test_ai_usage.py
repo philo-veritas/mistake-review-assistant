@@ -23,7 +23,7 @@ import batch_analysis
 from providers.openai_provider import OpenAIAnalysisProvider
 from providers.protocol import ProviderError
 from test_student_homework import sample_report, PNG, UPLOAD
-from test_batch_api import TEMPLATE, result
+from test_batch_api import TEMPLATE, result, variants
 
 
 class AIUsageTests(unittest.IsolatedAsyncioTestCase):
@@ -133,9 +133,14 @@ class AIUsageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(ai_usage.context.get())
 
     async def test_teacher_template_grading_and_finalization_share_task_owner(self):
-        outputs = iter([{'template': TEMPLATE}, {'results': [result('unused')]}, case_store._demo_report()])
+        outputs = iter([{'template': TEMPLATE}, {'results': [result('unused')]}])
         job_item_id = None
         def handler(request):
+            prompt = json.loads(request.content)['messages'][0]['content']
+            if isinstance(prompt, str):
+                # Tier and suggestion calls run concurrently; answer by prompt, not order.
+                payload = ({'teaching_suggestions': ['复盘计算步骤']} if '教学建议' in prompt else {'questions': variants(TEMPLATE, 'A')})
+                return httpx.Response(200, json=self.envelope(json.dumps(payload)))
             payload = next(outputs)
             if 'results' in payload:
                 payload['results'][0]['id'] = job_item_id
@@ -153,10 +158,11 @@ class AIUsageTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(finalized.json()['status'], 'completed', finalized.text)
                 await client.post(f"/api/analysis-jobs/{job['id']}/finalize")
         rows = self.rows()
-        self.assertEqual(len(rows), 3)
+        self.assertEqual(len(rows), 6)
         self.assertEqual({row['account_id'] for row in rows}, {self.owner['id']})
         self.assertEqual({row['task_id'] for row in rows}, {job['id']})
-        self.assertEqual({row['purpose'] for row in rows}, {'homework template', 'homework grading', 'batch report'})
+        self.assertEqual({row['purpose'] for row in rows}, {'homework template', 'homework grading', 'batch tier A',
+                                                            'batch tier B', 'batch tier C', 'batch suggestions'})
 
     async def test_teacher_illustration_is_attributed_to_case_and_owner(self):
         provider = self.provider(lambda _: httpx.Response(200, json={'data': [{'b64_json': PNG}]}))

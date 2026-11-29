@@ -125,6 +125,35 @@ class TeacherReportTests(unittest.TestCase):
         self.assertIsNone(result["overall_data_overview"]["high_frequency_errors"][0]["error_rate"])
         self.assertIsNone(result["weak_knowledge_points_ranking"][0]["error_rate"])
 
+    def aligned(self, count: int = 5) -> tuple[dict, list[dict]]:
+        alignment = [{"template_question_id": str(i), "question_type": "填空题", "option_count": 0} for i in range(count)]
+        alignment[0] = {"template_question_id": "0", "question_type": "选择题", "option_count": 3}
+        alignment[1] = {"template_question_id": "1", "question_type": "判断题", "option_count": 0}
+        base = {"question_content": "题干", "answer": "答案", "analysis": "解析", "knowledge_point": "分数", "difficulty": 3}
+        questions = [{**base, "question_type": a["question_type"], "options": ["甲", "乙", "丙"] if a["option_count"] else []}
+                     for a in alignment]
+        for key in "ABC":
+            self.report["layered_homework"][key]["questions"] = copy.deepcopy(questions)
+        return self.report, alignment
+
+    def test_aligned_tiers_mirror_original_count_types_and_option_counts(self) -> None:
+        report, alignment = self.aligned()
+        result = normalize_teacher_report(report, self.context, 6, alignment)
+        self.assertEqual([len(result["layered_homework"][key]["questions"]) for key in "ABC"], [5, 5, 5])
+        self.assertEqual(result["layered_homework"]["C"]["questions"][4]["question_number"], 5)
+        for mutate in (
+            lambda r: r["layered_homework"]["B"]["questions"].pop(),
+            lambda r: r["layered_homework"]["A"]["questions"][1].update(question_type="填空题"),
+            lambda r: r["layered_homework"]["C"]["questions"][0].update(options=["甲", "乙", "丙", "丁"]),
+            lambda r: r["layered_homework"]["C"]["questions"][1].update(options=["对", "错"]),
+        ):
+            broken = copy.deepcopy(report)
+            mutate(broken)
+            with self.assertRaises(ProviderResponseError):
+                normalize_teacher_report(broken, self.context, 6, alignment)
+        with self.assertRaises(ProviderResponseError):
+            normalize_teacher_report(report, self.context, 6)  # legacy contract still caps tiers at 3
+
     def test_schema_expresses_fixed_tiers_and_question_fields(self) -> None:
         schema = teacher_report_schema()
         self.assertEqual(schema["$defs"]["LayeredHomework"]["required"], ["A", "B", "C"])

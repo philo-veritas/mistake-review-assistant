@@ -1,9 +1,16 @@
-"""Validated homework facts and deterministic class statistics."""
+"""Validated homework facts and deterministic class statistics.
+
+A teacher batch stores one item per uploaded page. Pages are graded
+independently; code, not the model, groups them into one submission per
+student ID and decides whether every page arrived exactly once.
+"""
 
 from __future__ import annotations
 
 from collections import Counter, defaultdict
 import logging
+import re
+import unicodedata
 from typing import Annotated, Any, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
@@ -15,6 +22,11 @@ from .protocol import AnalysisContext, ProviderResponseError
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 VERDICTS = ("correct", "wrong", "unanswered", "unreadable")
 TIER_LABELS = {"A": "学有余力", "B": "中等水平", "C": "基础薄弱"}
+QUESTION_TYPES = ("选择题", "判断题", "填空题", "解答题")
+SUBMISSION_STATES = ("pending", "processing", "valid", "needs_review", "failed", "excluded")
+MAX_PAGES = 6
+DEFAULT_TIER_RULE = {"A_min": 0.85, "C_below": 0.6}
+_STUDENT_ID = re.compile(r"[0-9A-Za-z_-]{1,32}")
 
 
 class _FactModel(BaseModel):
@@ -23,11 +35,19 @@ class _FactModel(BaseModel):
 
 class TemplateQuestion(_FactModel):
     id: Text
+    question_type: Literal["选择题", "判断题", "填空题", "解答题"]
+    page: int = Field(default=1, ge=1, le=MAX_PAGES)
     stem: Text
     options: list[Text]
     knowledge_point: Text
     reference_answer: Text | None
     answer_explanation: str
+
+    @model_validator(mode="after")
+    def choice_options(self) -> TemplateQuestion:
+        if self.question_type == "选择题" and not 2 <= len(self.options) <= 8:
+            raise ValueError("choice questions need two to eight options")
+        return self
 
 
 class HomeworkTemplate(_FactModel):
@@ -49,9 +69,13 @@ class QuestionResult(_FactModel):
 
 
 class SubmissionResult(_FactModel):
+    """One graded page; `id` is the uploaded page item, not the student."""
+
     id: Text
     status: Literal["valid", "needs_review", "failed"]
     reason: str
+    student_id: str = ""
+    page: int | None = None
     questions: list[QuestionResult]
 
 
@@ -66,17 +90,60 @@ def _validation_issues(error: ValidationError) -> list[dict[str, Any]]:
     ]
 
 
-def normalize_template(payload: Mapping[str, Any], context: AnalysisContext) -> dict[str, Any]:
+def normalize_student_id(value: Any) -> str:
+    """Return a canonical student ID, or "" when the header is unusable.
+
+    Full-width digits and a copied "学号：" prefix are common OCR artefacts;
+    anything else outside a short alphanumeric ID is treated as unreadable
+    rather than guessed.
+    """
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return ""
+    text = unicodedata.normalize("NFKC", str(value))
+    text = re.sub(r"\s+", "", text)
+    text = re.sub(r"^学号[:：]?", "", text)
+    return text if _STUDENT_ID.fullmatch(text) else ""
+
+
+def template_alignment(template: Mapping[str, Any] | None) -> list[dict[str, Any]] | None:
+    """Per-question type contract for generated tiers; None for legacy templates."""
+    questions = (template or {}).get("questions") or []
+    if not questions or any(question.get("question_type") not in QUESTION_TYPES for question in questions):
+        return None
+    return [
+        {
+            "template_question_id": question["id"],
+            "question_type": question["question_type"],
+            "option_count": len(question["options"]) if question["question_type"] == "选择题" else 0,
+        }
+        for question in questions
+    ]
+
+
+def normalize_template(payload: Mapping[str, Any], context: AnalysisContext, page_count: int = 1) -> dict[str, Any]:
     data = payload.get("template", payload)
+    category = "schema"
     try:
         template = HomeworkTemplate.model_validate(data).model_dump()
-    except ValidationError as exc:
-        log_event(logging.WARNING, "provider.validation_failed", stage="template", category="schema",
-                  issues=_validation_issues(exc))
-        raise ProviderResponseError("首张图片无法建立完整题目模板，请更换清晰、完整的作业图片", code="invalid_response") from None
+        if page_count == 1:
+            for question in template["questions"]:
+                question["page"] = 1
+        elif {question["page"] for question in template["questions"]} != set(range(1, page_count + 1)):
+            category = "page_coverage"
+            raise ValueError("template must cover every page")
+    except (ValidationError, ValueError) as exc:
+        log_event(logging.WARNING, "provider.validation_failed", stage="template", category=category,
+                  page_count=page_count, issues=_validation_issues(exc) if isinstance(exc, ValidationError) else [])
+        message = (
+            "首张图片无法建立完整题目模板，请更换清晰、完整的作业图片" if page_count == 1
+            else f"无法从这 {page_count} 张图片建立覆盖全部页面的题目模板，请确认它们是同一份作业的第 1 至 {page_count} 页"
+        )
+        raise ProviderResponseError(message, code="invalid_response") from None
+    template["page_count"] = page_count
     if context.homework_topic.strip():
         template["homework_topic"] = context.homework_topic.strip()
-    log_event(logging.INFO, "provider.validation_completed", stage="template", question_count=len(template["questions"]))
+    log_event(logging.INFO, "provider.validation_completed", stage="template",
+              question_count=len(template["questions"]), page_count=page_count)
     return template
 
 
@@ -91,14 +158,21 @@ def normalize_results(
                   results_type=type(raw_results).__name__, expected_count=len(item_ids),
                   known_root_fields=[key for key in ("id", "status", "reason", "questions", "results", "error") if key in payload])
         raise ProviderResponseError("批量批改结果结构无效，请重试本批作业", code="invalid_response")
+    page_count = template.get("page_count", 1)
     indexed: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for raw in raw_results:
         if isinstance(raw, dict) and isinstance(raw.get("id"), str):
+            # A numeric ID is a JSON typing slip, not a different student.
+            raw = {**raw, "student_id": normalize_student_id(raw.get("student_id"))}
             indexed[raw["id"]].append(raw)
     expected = {question["id"]: question for question in template["questions"]}
+    by_page: dict[int, set[str]] = defaultdict(set)
+    for question in template["questions"]:
+        by_page[question.get("page", 1) if page_count > 1 else 1].add(question["id"])
     results = []
     for item_index, item_id in enumerate(item_ids):
-        failure = {"id": item_id, "status": "failed", "reason": "模型未返回唯一、完整的批改结果，请重试", "questions": []}
+        failure = {"id": item_id, "status": "failed", "reason": "模型未返回唯一、完整的批改结果，请重试",
+                   "student_id": "", "page": None, "questions": []}
         matches = indexed[item_id]
         if len(matches) != 1:
             log_event(logging.WARNING, "provider.validation_failed", stage="grading", category="submission_match",
@@ -108,11 +182,22 @@ def normalize_results(
         category = "schema"
         try:
             result = SubmissionResult.model_validate(matches[0]).model_dump()
+            if page_count == 1:
+                result["page"] = 1
+            elif result["page"] is not None and not 1 <= result["page"] <= page_count:
+                if result["status"] == "valid":
+                    category = "page"
+                    raise ValueError("page outside the template")
+                result["page"] = None
             if result["status"] == "valid":
+                if result["page"] is None:
+                    category = "page"
+                    raise ValueError("valid pages must identify their page number")
                 questions = result["questions"]
-                if len(questions) != len(expected) or {q["question_id"] for q in questions} != set(expected):
+                page_ids = by_page[result["page"]]
+                if len(questions) != len(page_ids) or {q["question_id"] for q in questions} != page_ids:
                     category = "question_coverage"
-                    raise ValueError("submission must contain every template question once")
+                    raise ValueError("page must contain every template question on it once")
                 for question in questions:
                     if expected[question["question_id"]]["reference_answer"] is None:
                         question.update(status="unreadable", error_reason="参考答案待确认")
@@ -120,7 +205,8 @@ def normalize_results(
                         question.update(status="unreadable", error_reason="未识别到可核对的学生答案")
                     elif question["status"] == "wrong" and not question["error_reason"].strip():
                         question["error_reason"] = "错因待确认"
-                if all(question["status"] == "unreadable" for question in questions):
+                # Multi-page homework is judged as a whole once every page is grouped.
+                if page_count == 1 and all(question["status"] == "unreadable" for question in questions):
                     result.update(status="needs_review", reason="作业答案无法可靠判断，请核查图片或参考答案", questions=[])
             else:
                 if not result["reason"].strip():
@@ -138,27 +224,143 @@ def normalize_results(
     return results
 
 
-def aggregate_results(template: Mapping[str, Any], items: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Pool answer opportunities, excluding uncertain answers and invalid pages."""
+def _pages_text(pages: Sequence[int]) -> str:
+    return "、".join(str(page) for page in pages)
+
+
+def build_submissions(
+    items: Sequence[Mapping[str, Any]],
+    template: Mapping[str, Any] | None,
+    page_count: int = 1,
+) -> list[dict[str, Any]]:
+    """Group page items into student submissions, with merged question results.
+
+    With one page per submission each image remains its own submission, as
+    before. With several pages a valid page joins the submission named by its
+    student ID; a page that has not been graded has no known owner yet, so it
+    is reported only at page level.
+    """
+    order = {question["id"]: index for index, question in enumerate((template or {}).get("questions") or [])}
+    groups: dict[str, list[Mapping[str, Any]]] = {}
+    for item in items:
+        student_id = item.get("student_id") or ""
+        excluded = item["status"] == "excluded"
+        if page_count == 1:
+            key = f"sid:{student_id}" if student_id and not excluded else f"page:{item['id']}"
+        elif excluded:
+            continue
+        elif student_id:
+            key = f"sid:{student_id}"
+        elif item["status"] == "valid":
+            key = f"page:{item['id']}"
+        else:
+            continue
+        groups.setdefault(key, []).append(item)
+
+    submissions = []
+    for key, group in groups.items():
+        student_id = group[0].get("student_id") or None if key.startswith("sid:") else None
+        pages = sorted(group, key=lambda item: item.get("page") or 0)
+        submission: dict[str, Any] = {
+            "id": key, "student_id": student_id,
+            "item_ids": [item["id"] for item in pages],
+            "pages": [item.get("page") for item in pages],
+            "status": "valid", "reason": "", "questions": [],
+        }
+        statuses = {item["status"] for item in group}
+        if page_count == 1:
+            if len(group) > 1:
+                submission.update(status="needs_review", reason=f"学号 {student_id} 出现在 {len(group)} 张图片中，请核查或排除重复图片")
+            else:
+                item = group[0]
+                submission.update(status=item["status"], reason=item.get("reason", ""), questions=list(item.get("questions") or []))
+        elif not student_id:
+            submission.update(status="needs_review", reason="未识别到页眉学号，请填写本页学号")
+        elif "processing" in statuses:
+            submission["status"] = "processing"
+        elif "pending" in statuses:
+            submission["status"] = "pending"
+        elif statuses & {"needs_review", "failed"}:
+            problem = next(item for item in pages if item["status"] in {"needs_review", "failed"})
+            prefix = f"第 {problem['page']} 页：" if problem.get("page") else ""
+            submission.update(status="needs_review", reason=prefix + (problem.get("reason") or "本页需要核查"))
+        else:
+            numbers = [item["page"] for item in pages]
+            duplicates = sorted({page for page in numbers if numbers.count(page) > 1})
+            missing = [page for page in range(1, page_count + 1) if page not in numbers]
+            if duplicates:
+                submission.update(status="needs_review", reason=f"第 {_pages_text(duplicates)} 页重复上传，请排除多余图片")
+            elif missing:
+                submission.update(status="needs_review", reason=f"缺少第 {_pages_text(missing)} 页")
+            else:
+                merged = [question for item in pages for question in item.get("questions") or []]
+                merged.sort(key=lambda question: order.get(question["question_id"], len(order)))
+                if merged and all(question["status"] == "unreadable" for question in merged):
+                    submission.update(status="needs_review", reason="作业答案无法可靠判断，请核查图片或参考答案")
+                else:
+                    submission["questions"] = merged
+        submissions.append(submission)
+    return submissions
+
+
+def summarize_job(job: Mapping[str, Any]) -> dict[str, Any]:
+    """Derived, persisted submission view; question facts stay on page items."""
+    submissions = build_submissions(job["items"], job.get("template"), job.get("pages_per_submission", 1))
+    counts = Counter(submission["status"] for submission in submissions)
+    return {
+        "submissions": [{key: value for key, value in submission.items() if key != "questions"} for submission in submissions],
+        "submission_counts": {"total": len(submissions), **{state: counts[state] for state in SUBMISSION_STATES}},
+    }
+
+
+def _tier_for(accuracy: float, rule: Mapping[str, float]) -> str:
+    if accuracy >= rule["A_min"]:
+        return "A"
+    if accuracy < rule["C_below"]:
+        return "C"
+    return "B"
+
+
+def _id_order(student_id: str) -> tuple[int, str]:
+    return (len(student_id), student_id)
+
+
+def aggregate_results(
+    template: Mapping[str, Any],
+    submissions: Sequence[Mapping[str, Any]],
+    tier_rule: Mapping[str, float] | None = None,
+    items: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Pool answer opportunities, excluding uncertain answers and invalid submissions.
+
+    Each valid student is placed in a tier by their own accuracy against the
+    teacher's thresholds; unreadable answers are outside every denominator.
+    """
+    rule = {**DEFAULT_TIER_RULE, **(tier_rule or {})}
     totals = Counter({verdict: 0 for verdict in VERDICTS})
-    states = Counter(item["status"] for item in items)
+    states = Counter(submission["status"] for submission in submissions)
     by_question = {
         question["id"]: {
             "question_id": question["id"], "stem": question["stem"],
             "knowledge_point": question["knowledge_point"],
+            **({"question_type": question["question_type"]} if question.get("question_type") else {}),
             **{verdict: 0 for verdict in VERDICTS}, "typical_errors": [],
         }
         for question in template["questions"]
     }
     by_knowledge: dict[str, Counter] = defaultdict(Counter)
     reasons: dict[str, Counter] = defaultdict(Counter)
-    for item in items:
-        if item["status"] != "valid":
+    tiers: dict[str, list[str | None]] = {key: [] for key in TIER_LABELS}
+    students = []
+    for submission in submissions:
+        if submission["status"] != "valid":
             continue
-        for result in item["questions"]:
+        own = Counter()
+        for result in submission["questions"]:
             question = by_question[result["question_id"]]
             verdict = result["status"]
             totals[verdict] += 1
+            own[verdict] += 1
             question[verdict] += 1
             point = question["knowledge_point"]
             by_knowledge[point][verdict] += 1
@@ -167,6 +369,12 @@ def aggregate_results(template: Mapping[str, Any], items: Sequence[Mapping[str, 
                 reasons[point][reason] += 1
                 if reason not in question["typical_errors"] and len(question["typical_errors"]) < 3:
                     question["typical_errors"].append(reason)
+        known = own["correct"] + own["wrong"] + own["unanswered"]
+        accuracy = own["correct"] / known if known else 0.0
+        tier = _tier_for(accuracy, rule)
+        tiers[tier].append(submission.get("student_id"))
+        students.append({"student_id": submission.get("student_id"), "tier": tier, "accuracy": accuracy,
+                         "correct": own["correct"], "known": known})
     weak_points = []
     for point, counts in by_knowledge.items():
         errors = counts["wrong"] + counts["unanswered"]
@@ -178,13 +386,28 @@ def aggregate_results(template: Mapping[str, Any], items: Sequence[Mapping[str, 
             })
     weak_points.sort(key=lambda point: point["error_rate"], reverse=True)
     known = totals["correct"] + totals["wrong"] + totals["unanswered"]
+    page_states = Counter(item["status"] for item in items or [])
+    attributed = {item_id for submission in submissions for item_id in submission.get("item_ids", [])}
+    students.sort(key=lambda student: (student["tier"], _id_order(student["student_id"] or "")))
     summary = {
-        "submitted_count": len(items), "valid_count": states["valid"],
+        "submitted_count": len(submissions), "valid_count": states["valid"],
         "needs_review_count": states["needs_review"], "failed_count": states["failed"],
         "excluded_count": states["excluded"],
         "pending_count": sum(count for status, count in states.items() if status not in {"valid", "needs_review", "failed", "excluded"}),
         **{f"{verdict}_count": totals[verdict] for verdict in VERDICTS},
         "question_stats": list(by_question.values()),
+        "pages_per_submission": template.get("page_count", 1),
+        "page_count": len(items or []),
+        "excluded_page_count": page_states["excluded"],
+        "unattributed_page_count": sum(
+            1 for item in items or [] if item["status"] != "excluded" and item["id"] not in attributed
+        ),
+        "tier_rule": rule,
+        "students": students,
+        "unclassified_students": [
+            {"student_id": submission["student_id"], "status": submission["status"], "reason": submission["reason"]}
+            for submission in submissions if submission["status"] != "valid" and submission.get("student_id")
+        ],
     }
     return {
         "overall_data_overview": {
@@ -196,6 +419,24 @@ def aggregate_results(template: Mapping[str, Any], items: Sequence[Mapping[str, 
             ],
         },
         "weak_knowledge_points_ranking": weak_points,
-        "student_tier_list": {key: {"label": label, "student_count": None} for key, label in TIER_LABELS.items()},
+        "student_tier_list": {
+            key: {
+                "label": label, "student_count": len(tiers[key]),
+                "student_ids": sorted((sid for sid in tiers[key] if sid), key=_id_order),
+            }
+            for key, label in TIER_LABELS.items()
+        },
         "batch_summary": summary,
+    }
+
+
+def model_evidence(aggregate: Mapping[str, Any]) -> dict[str, Any]:
+    """The aggregate without student IDs; generation needs counts, not names."""
+    summary = aggregate["batch_summary"]
+    return {
+        "overall_data_overview": aggregate["overall_data_overview"],
+        "weak_knowledge_points_ranking": aggregate["weak_knowledge_points_ranking"],
+        "tier_student_counts": {key: tier["student_count"] for key, tier in aggregate["student_tier_list"].items()},
+        "tier_rule": summary.get("tier_rule"),
+        "question_stats": summary["question_stats"],
     }

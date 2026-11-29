@@ -9,6 +9,7 @@ from contextlib import closing
 from typing import Any, Callable
 
 import case_store
+from providers.batch_report import DEFAULT_TIER_RULE, summarize_job
 
 
 def _connect() -> sqlite3.Connection:
@@ -20,11 +21,23 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
-def _write(conn: sqlite3.Connection, job: dict[str, Any]) -> None:
+def _with_summary(job: dict[str, Any]) -> dict[str, Any]:
+    # Submissions are derived from page items; persisting them lets the admin
+    # console count students without regrouping pages in SQL.
+    job.setdefault("pages_per_submission", 1)
+    job.update(summarize_job(job))
+    return job
+
+
+def _serialize(job: dict[str, Any]) -> str:
+    return json.dumps(_with_summary(job), ensure_ascii=False)
+
+
+def _write(conn: sqlite3.Connection, job: dict[str, Any], payload: str | None = None) -> None:
     conn.execute(
         "INSERT INTO analysis_batches VALUES (?, ?, ?) "
         "ON CONFLICT(id) DO UPDATE SET job_json=excluded.job_json",
-        (job["id"], json.dumps(job, ensure_ascii=False), job["created_at"]),
+        (job["id"], payload if payload is not None else _serialize(job), job["created_at"]),
     )
 
 
@@ -40,13 +53,24 @@ async def _commit(operation: Callable[[], None]) -> None:
 
 
 async def save(job: dict[str, Any]) -> None:
+    # Serialize on the event loop: the worker thread must not read a dict that
+    # a concurrent coroutine may still be changing.
+    payload = _serialize(job)
+
     def operation() -> None:
         with closing(_connect()) as conn, conn:
-            _write(conn, job)
+            _write(conn, job, payload)
     await _commit(operation)
 
 
-async def create(meta: dict[str, str], names: list[str], user_id: str | None = None) -> dict[str, Any]:
+async def create(
+    meta: dict[str, str],
+    names: list[str],
+    user_id: str | None = None,
+    *,
+    pages_per_submission: int = 1,
+    tier_rule: dict[str, float] | None = None,
+) -> dict[str, Any]:
     job = {
         "id": uuid.uuid4().hex,
         "created_at": case_store._now(),
@@ -56,8 +80,11 @@ async def create(meta: dict[str, str], names: list[str], user_id: str | None = N
         "template": None,
         "case_id": None,
         "error": "",
+        "pages_per_submission": pages_per_submission,
+        "tier_rule": {**DEFAULT_TIER_RULE, **(tier_rule or {})},
         "items": [
-            {"id": str(i), "name": name, "status": "pending", "reason": "", "questions": []}
+            {"id": str(i), "name": name, "status": "pending", "reason": "", "questions": [],
+             "student_id": "", "page": None}
             for i, name in enumerate(names, 1)
         ],
     }
@@ -72,7 +99,9 @@ async def get(job_id: str, user_id: str | None = None) -> dict[str, Any] | None:
         if not row:
             return None
         job = json.loads(row[0])
-        return job if user_id is None or job.get("user_id") == user_id else None
+        if user_id is not None and job.get("user_id") != user_id:
+            return None
+        return _with_summary(job)
     return await asyncio.to_thread(operation)
 
 
