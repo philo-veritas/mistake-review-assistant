@@ -717,6 +717,98 @@ class BatchApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["layered_homework"]["A"]["questions"][0]["question_content"], "教师改写的题干")
         self.assertEqual(len(stored["layered_homework"]["C"]["questions"]), 2)
 
+    async def probe(self, job: dict, *ids: str) -> httpx.Response:
+        return await self.client.post(f"/api/analysis-jobs/{job['id']}/probe", json={
+            "items": [{"id": item_id, "url": self.image} for item_id in ids],
+        })
+
+    async def test_unordered_upload_probes_ids_and_retries_next_complete_student(self) -> None:
+        self.provider.build_homework_template.return_value = copy.deepcopy(TWO_PAGE_TEMPLATE)
+        self.provider.grade_homework_batch.side_effect = self.grade_pages
+        headers = {"1": "S1", "2": "S2", "3": "S3", "4": "S2", "5": "S1", "6": "S3"}
+        self.provider.probe_pages.side_effect = lambda images, page_count: [
+            {"id": image["id"], "student_id": headers[image["id"]], "page": None, "total": None} for image in images
+        ]
+        job = await self.create(6, pages_per_submission=2, upload_mode="unordered")
+        self.assertEqual((job["upload_mode"], job["template_candidates"]), ("unordered", []))
+        probed = (await self.probe(job, "1", "2", "3")).json()
+        self.assertEqual(probed["template_candidates"], [])
+        probed = (await self.probe(job, "4", "5", "6")).json()
+        self.assertEqual(probed["template_candidates"], [["2", "4"], ["1", "5"], ["3", "6"]])
+        self.assertEqual(self.provider.probe_pages.await_args.args[1], 2)
+        self.provider.build_homework_template.side_effect = ProviderResponseError("incomplete")
+        failed = (await self.submit(job, "2", "4")).json()
+        self.assertEqual([failed["items"][i]["status"] for i in (1, 3)], ["pending", "pending"])
+        self.assertIn("其他学生", failed["items"][1]["reason"])
+        self.assertEqual(failed["template_candidates"], [["1", "5"], ["3", "6"]])
+        self.provider.build_homework_template.side_effect = None
+        self.outcomes = {i: page(i, headers[i], 1 if i in "123" else 2) for i in headers}
+        built = (await self.submit(job, "5", "1")).json()
+        self.assertEqual(built["template_item_ids"], ["5", "1"])
+        self.assertEqual(built["template_candidates"], [])
+        await self.submit(job, "2", "3", "4", "6")
+        graded = await self.fetch(job)
+        self.assertEqual(graded["submission_counts"]["valid"], 3)
+        self.assertEqual((await self.probe(job, "2")).status_code, 409)
+        stored = json.dumps(graded, ensure_ascii=False)
+        self.assertNotIn(self.image.split(",")[1], stored)
+
+    async def test_probe_validates_mode_size_and_reports_failures(self) -> None:
+        ordered = await self.create(4, pages_per_submission=2)
+        self.assertEqual(ordered["upload_mode"], "ordered")
+        self.assertEqual((await self.probe(ordered, "1")).status_code, 409)
+        single = await self.create(2, upload_mode="unordered")
+        self.assertEqual(single["upload_mode"], "ordered")
+        bad = await self.client.post("/api/analysis-jobs", json={
+            "meta": {"class_name": "班"}, "files": [{"name": "a.png"}, {"name": "b.png"}],
+            "pages_per_submission": 2, "upload_mode": "random"})
+        self.assertEqual(bad.status_code, 400)
+        job = await self.create(8, pages_per_submission=2, upload_mode="unordered")
+        self.assertEqual((await self.probe(job, *[str(i) for i in range(1, 8)])).status_code, 400)
+        self.provider.probe_pages.side_effect = ProviderError("down", code="timeout")
+        failed = await self.probe(job, "1")
+        self.assertEqual(failed.status_code, 502)
+        self.assertIn("超时", failed.json()["detail"])
+        self.assertNotIn("probe", (await self.fetch(job))["items"][0])
+        # Teacher-picked pages may build the template in either mode.
+        self.provider.build_homework_template.return_value = copy.deepcopy(TWO_PAGE_TEMPLATE)
+        self.provider.grade_homework_batch.side_effect = self.grade_pages
+        self.outcomes = {"3": page("3", "S1", 1), "8": page("8", "S1", 2)}
+        built = (await self.submit(job, "3", "8")).json()
+        self.assertEqual(built["template_item_ids"], ["3", "8"])
+
+    def test_template_candidates_use_printed_pages_and_skip_duplicates(self) -> None:
+        from providers.batch_report import page_count_warning, template_candidates
+
+        def item(item_id, sid, number=None, total=None, status="pending"):
+            return {"id": item_id, "status": status, "probe": {"student_id": sid, "page": number, "total": total}}
+
+        items = [item("1", "A", 2), item("2", "B", 1), item("3", "A", 2), item("4", "C", 1), item("5", "", 3)]
+        self.assertEqual(template_candidates(items, 3), [["2", "1", "5"]])
+        self.assertEqual(template_candidates(items, 3, [["1", "2", "5"]]), [])
+        self.assertEqual(template_candidates(items, 2), [["2", "1"]])  # A has a duplicated page 2
+        excluded = [item("1", "A"), item("2", "A", status="excluded"), item("3", "A")]
+        self.assertEqual(template_candidates(excluded, 2), [["1", "3"]])
+        self.assertTrue(page_count_warning([item("1", "A", 1, 3), item("2", "B", 2, 3)], 2).startswith("页脚显示每份 3 页"))
+        self.assertIn("1 名学生", page_count_warning([item(str(i), "A") for i in range(3)], 2))
+        self.assertEqual(page_count_warning([item("1", "A", 1, 2), item("2", "A", 2, 2)], 2), "")
+
+    async def test_probe_prompt_reads_only_header_identity(self) -> None:
+        from providers import OpenAIAnalysisProvider
+        requests = []
+
+        def respond(request: httpx.Request) -> httpx.Response:
+            requests.append(json.loads(request.content))
+            body = {"results": [{"id": "1", "student_id": "学号：２０２４", "page": 2, "total": 99}]}
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(body)}}]})
+
+        provider = OpenAIAnalysisProvider(api_key="test", transport=httpx.MockTransport(respond))
+        results = await provider.probe_pages([{"id": "1", "url": "data:image/png;base64,a"}], 2)
+        self.assertEqual(results, [{"id": "1", "student_id": "2024", "page": 2, "total": None}])
+        text = requests[0]["messages"][0]["content"][0]["text"]
+        self.assertIn("不批改", text)
+        self.assertIn("不得猜测", text)
+
 
 if __name__ == "__main__":
     unittest.main()

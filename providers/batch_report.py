@@ -83,6 +83,19 @@ class GradingResponse(_FactModel):
     results: list[SubmissionResult]
 
 
+class PageProbe(_FactModel):
+    """Header/footer facts of one page, read before any template exists."""
+
+    id: Text
+    student_id: str = ""
+    page: int | None = None
+    total: int | None = None
+
+
+class ProbeResponse(_FactModel):
+    results: list[PageProbe]
+
+
 def _validation_issues(error: ValidationError) -> list[dict[str, Any]]:
     return [
         {"path": list(issue["loc"]), "type": issue["type"]}
@@ -103,6 +116,83 @@ def normalize_student_id(value: Any) -> str:
     text = re.sub(r"\s+", "", text)
     text = re.sub(r"^学号[:：]?", "", text)
     return text if _STUDENT_ID.fullmatch(text) else ""
+
+
+def normalize_probe_results(payload: Mapping[str, Any], item_ids: Sequence[str]) -> list[dict[str, Any]]:
+    """One probe per image; unreadable or implausible values become empty."""
+    try:
+        response = ProbeResponse.model_validate(payload)
+    except ValidationError as exc:
+        log_event(logging.WARNING, "batch.probe_invalid", issues=_validation_issues(exc))
+        raise ProviderResponseError("学号识别结果格式无效") from None
+    if sorted(result.id for result in response.results) != sorted(item_ids):
+        raise ProviderResponseError("学号识别结果与图片不一致")
+    return [
+        {
+            "id": result.id,
+            "student_id": normalize_student_id(result.student_id),
+            "page": result.page if result.page is not None and 1 <= result.page <= MAX_PAGES else None,
+            "total": result.total if result.total is not None and 1 <= result.total <= 20 else None,
+        }
+        for result in response.results
+    ]
+
+
+PROBE_USABLE = ("pending", "failed", "needs_review")
+
+
+def template_candidates(
+    items: Sequence[Mapping[str, Any]], page_count: int, attempts: Sequence[Sequence[str]] = ()
+) -> list[list[str]]:
+    """Image sets that should cover pages 1..N, earliest completed first.
+
+    One student's N probed pages need no page numbers: the template builder
+    orders them itself. Printed page numbers can also combine students.
+    Sets that already failed to build a template are skipped.
+    """
+    order = {item["id"]: index for index, item in enumerate(items)}
+    usable = [item for item in items if item["status"] in PROBE_USABLE and item.get("probe")]
+    found: list[tuple[int, int, list[str]]] = []
+    by_student: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for item in usable:
+        if item["probe"]["student_id"]:
+            by_student[item["probe"]["student_id"]].append(item)
+    for group in by_student.values():
+        printed = [item["probe"]["page"] for item in group if item["probe"]["page"]]
+        if len(group) == page_count and len(printed) == len(set(printed)):
+            ids = [item["id"] for item in group]
+            found.append((max(order[i] for i in ids), 0, ids))
+    first_by_page: dict[int, str] = {}
+    for item in usable:
+        number = item["probe"]["page"]
+        if number and number <= page_count:
+            first_by_page.setdefault(number, item["id"])
+    if len(first_by_page) == page_count:
+        ids = [first_by_page[number] for number in range(1, page_count + 1)]
+        found.append((max(order[i] for i in ids), 1, ids))
+    tried = {tuple(sorted(attempt)) for attempt in attempts}
+    result: list[list[str]] = []
+    for _, _, ids in sorted(found, key=lambda entry: entry[:2]):
+        key = tuple(sorted(ids))
+        if key not in tried:
+            tried.add(key)
+            result.append(ids)
+    return result
+
+
+def page_count_warning(items: Sequence[Mapping[str, Any]], page_count: int) -> str:
+    """Hint that the teacher's page count disagrees with probed headers."""
+    probes = [item["probe"] for item in items if item["status"] != "excluded" and item.get("probe")]
+    totals = Counter(probe["total"] for probe in probes if probe["total"])
+    if totals:
+        total, count = totals.most_common(1)[0]
+        if total != page_count and count * 2 > sum(totals.values()):
+            return f"页脚显示每份 {total} 页，与填写的 {page_count} 页不一致，请核对每份作业页数。"
+    students = Counter(probe["student_id"] for probe in probes if probe["student_id"])
+    extra = sum(1 for count in students.values() if count > page_count)
+    if extra:
+        return f"有 {extra} 名学生识别到的页数多于每份 {page_count} 页，可能是页数填写有误或存在重复页，请核对。"
+    return ""
 
 
 def template_alignment(template: Mapping[str, Any] | None) -> list[dict[str, Any]] | None:

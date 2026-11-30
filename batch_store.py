@@ -70,6 +70,7 @@ async def create(
     *,
     pages_per_submission: int = 1,
     tier_rule: dict[str, float] | None = None,
+    upload_mode: str = "ordered",
 ) -> dict[str, Any]:
     job = {
         "id": uuid.uuid4().hex,
@@ -81,6 +82,8 @@ async def create(
         "case_id": None,
         "error": "",
         "pages_per_submission": pages_per_submission,
+        "upload_mode": upload_mode,
+        "template_item_ids": None,
         "tier_rule": {**DEFAULT_TIER_RULE, **(tier_rule or {})},
         "items": [
             {"id": str(i), "name": name, "status": "pending", "reason": "", "questions": [],

@@ -56,7 +56,7 @@ def _meta(report: dict[str, Any]) -> dict[str, str]:
 
 
 def _job_summary(job: dict[str, Any]) -> dict[str, Any]:
-    public = batch_analysis._public(job)
+    public = batch_analysis._with_counts(job)
     return {key: public[key] for key in ("id", "created_at", "status", "counts", "submission_counts")}
 
 
@@ -101,12 +101,12 @@ async def create_practice_job(case_id: str, request: Request, user: dict[str, An
         tier_rule=(report.get("batch_summary") or {}).get("tier_rule") or DEFAULT_TIER_RULE, names=names,
     )
     log_event(logging.INFO, "practice.created", job_id=job["id"], case_id=case_id, image_count=len(names))
-    return batch_analysis._public(job)
+    return batch_analysis._with_counts(job)
 
 
 @router.get("/api/practice-jobs/{job_id}")
 async def get_practice_job(job_id: str, user: dict[str, Any] = teacher) -> dict[str, Any]:
-    return batch_analysis._public(await _job(job_id, user["id"]))
+    return batch_analysis._with_counts(await _job(job_id, user["id"]))
 
 
 @router.post("/api/practice-jobs/{job_id}/batch")
@@ -128,7 +128,7 @@ async def grade_practice(job_id: str, request: Request, user: dict[str, Any] = t
                 raise HTTPException(400, "图片文件名无效。")
             images.append({"id": item_id, "url": batch_analysis._image(entry.get("url")), "file_type": "image", "name": name})
         if all(items[image["id"]]["status"] == "valid" for image in images):
-            return batch_analysis._public(job)
+            return batch_analysis._with_counts(job)
         if any(items[image["id"]]["status"] not in {"pending", "failed", "needs_review"} for image in images):
             raise HTTPException(409, "本批包含已完成或已排除的图片，请刷新进度。")
         for image in images:
@@ -171,7 +171,7 @@ async def grade_practice(job_id: str, request: Request, user: dict[str, Any] = t
             log_event(logging.INFO, "practice.finished", job_id=job_id, item_ids=item_ids,
                       elapsed_ms=round((monotonic() - started) * 1000),
                       statuses={item_id: items[item_id]["status"] for item_id in item_ids})
-        return batch_analysis._public(job)
+        return batch_analysis._with_counts(job)
 
 
 @router.patch("/api/practice-jobs/{job_id}/items/{item_id}")
@@ -202,4 +202,4 @@ async def update_practice_item(job_id: str, item_id: str, request: Request, user
                 raise HTTPException(400, "学号只能包含 1 至 32 位数字、字母、下划线或连字符。")
             item.update(student_id=student_id, student_id_edited=True)
         await practice_store.save(job)
-        return batch_analysis._public(job)
+        return batch_analysis._with_counts(job)

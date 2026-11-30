@@ -29,13 +29,17 @@ from providers.batch_report import (
     aggregate_results,
     build_submissions,
     normalize_student_id,
+    page_count_warning,
     template_alignment,
+    template_candidates,
 )
 from providers.openai_provider import assemble_aligned_report
 
 router = APIRouter(prefix="/api/analysis-jobs")
 MAX_FILES = 300
 MAX_BATCH_SIZE = 4
+MAX_PROBE_SIZE = 6
+UPLOAD_MODES = ("ordered", "unordered")
 MAX_MANIFEST_BYTES = 256 * 1024
 REPORT_PARTS = ("A", "B", "C", "suggestions")
 MAX_IMAGE_BYTES = 1_000_000
@@ -56,7 +60,7 @@ def _provider() -> OpenAIAnalysisProvider:
     return OpenAIAnalysisProvider()
 
 
-def _failure_reason(exc: ProviderError, *, template_ready: bool) -> str:
+def _failure_reason(exc: ProviderError, *, template_ready: bool, unordered: bool = False) -> str:
     if isinstance(exc, ProviderConfigurationError):
         return "分析服务未配置，请检查服务端模型凭证。"
     if exc.code == "timeout":
@@ -72,7 +76,10 @@ def _failure_reason(exc: ProviderError, *, template_ready: bool) -> str:
     if exc.code == "truncated_response":
         return "模型输出被截断，请重试本批作业。"
     if isinstance(exc, ProviderResponseError):
-        return "本批识别结果不完整，请重试。" if template_ready else "无法建立完整题目模板，请替换第一张图片或将其排除。"
+        if template_ready:
+            return "本批识别结果不完整，请重试。"
+        return ("这组图片未能建立完整题目模板，将改用其他学生的页面。" if unordered
+                else "无法建立完整题目模板，请替换模板图片或将其排除。")
     return "分析服务暂不可用，请重试。"
 
 
@@ -86,11 +93,22 @@ def _lock(job_id: str) -> asyncio.Lock:
     return lock
 
 
-def _public(job: dict[str, Any]) -> dict[str, Any]:
+def _with_counts(job: dict[str, Any]) -> dict[str, Any]:
     counts = Counter(item["status"] for item in job["items"])
     return {**job, "counts": {"total": len(job["items"]), **{
         key: counts[key] for key in ("pending", "processing", "valid", "needs_review", "failed", "excluded")
     }}}
+
+
+def _public(job: dict[str, Any]) -> dict[str, Any]:
+    pages = job.get("pages_per_submission", 1)
+    probing = not job["template"] and job.get("upload_mode") == "unordered"
+    return {
+        **_with_counts(job),
+        "upload_mode": job.get("upload_mode", "ordered"),
+        "template_candidates": template_candidates(job["items"], pages, job.get("template_attempts", [])) if probing else [],
+        "page_count_warning": page_count_warning(job["items"], pages) if pages > 1 else "",
+    }
 
 
 async def _get(job_id: str, user_id: str | None = None) -> dict[str, Any]:
@@ -183,8 +201,13 @@ async def create_job(request: Request, user: dict[str, Any] = Depends(auth.requi
     if len(names) < pages:
         raise HTTPException(400, f"图片数量少于每份页数，至少需要 {pages} 张。")
     rule = _tier_rule(data.get("tier_rule"))
-    job = await batch_store.create(meta, names, user["id"], pages_per_submission=pages, tier_rule=rule)
-    log_event(logging.INFO, "batch.created", job_id=job["id"], image_count=len(names), page_count=pages)
+    mode = data.get("upload_mode", "ordered")
+    if mode not in UPLOAD_MODES:
+        raise HTTPException(400, "上传方式无效。")
+    # With one page per submission any image can define the template.
+    mode = mode if pages > 1 else "ordered"
+    job = await batch_store.create(meta, names, user["id"], pages_per_submission=pages, tier_rule=rule, upload_mode=mode)
+    log_event(logging.INFO, "batch.created", job_id=job["id"], image_count=len(names), page_count=pages, upload_mode=mode)
     return _public(job)
 
 
@@ -219,14 +242,13 @@ async def analyze_batch(job_id: str, request: Request, user: dict[str, Any] = De
             return _public(job)
         if any(items[image["id"]]["status"] not in {"pending", "failed", "needs_review"} for image in images):
             raise HTTPException(409, "本批包含已完成或已排除的图片，请刷新进度。")
-        if not job["template"]:
-            # The first N usable pages define the questions; they need not be one student's.
-            candidates = [item["id"] for item in job["items"] if item["status"] != "excluded"][:page_count]
-            if len(candidates) < page_count:
-                raise HTTPException(409, f"可用图片不足 {page_count} 张，无法建立题目模板。")
-            if sorted(image["id"] for image in images) != sorted(candidates):
-                raise HTTPException(400, "请先发送第一张完整作业，建立题目模板。" if page_count == 1
-                                    else f"请先发送前 {page_count} 张图片，建立覆盖全部页面的题目模板。")
+        if not job["template"] and len(images) != page_count:
+            # Any N usable pages may define the questions: the first N in
+            # ordered mode, probed or teacher-picked pages otherwise.
+            raise HTTPException(400, "请先发送第一张完整作业，建立题目模板。" if page_count == 1
+                                else f"请一次发送 {page_count} 张覆盖第 1 至 {page_count} 页的图片，建立题目模板。")
+        template_ids = [image["id"] for image in images] if not job["template"] else None
+        unordered = job.get("upload_mode") == "unordered"
         for image in images:
             items[image["id"]].update(status="processing", reason="", questions=[], name=image["name"],
                                       student_id="", page=None, student_id_edited=False)
@@ -248,6 +270,7 @@ async def analyze_batch(job_id: str, request: Request, user: dict[str, Any] = De
                     with ai_usage.scope(task_type="teacher_batch", task_id=job_id):
                         template = await provider.build_homework_template(images, context, page_count)
                 job["template"] = template
+                job["template_item_ids"] = template_ids
                 log_event(logging.INFO, "batch.template_ready", job_id=job_id,
                           question_count=len(template["questions"]), page_count=page_count)
                 job["meta"]["homework_topic"] = context.homework_topic or template["homework_topic"]
@@ -264,8 +287,13 @@ async def analyze_batch(job_id: str, request: Request, user: dict[str, Any] = De
         except ProviderError as exc:
             log_event(logging.WARNING, "batch.failed", job_id=job_id, item_ids=item_ids,
                       stage=stage, **exception_details(exc))
-            reason = _failure_reason(exc, template_ready=bool(job["template"]))
+            reason = _failure_reason(exc, template_ready=bool(job["template"]), unordered=unordered)
             status = "needs_review" if isinstance(exc, ProviderResponseError) and not job["template"] else "failed"
+            if status == "needs_review" and unordered:
+                # The set, not necessarily each page, failed: keep the pages
+                # for grading and let the next candidate set be tried.
+                job.setdefault("template_attempts", []).append(sorted(template_ids or []))
+                status = "pending"
             for image in images:
                 items[image["id"]].update(status=status, reason=reason)
         except Exception as exc:
@@ -284,6 +312,46 @@ async def analyze_batch(job_id: str, request: Request, user: dict[str, Any] = De
             log_event(logging.INFO, "batch.finished", job_id=job_id, item_ids=item_ids,
                       elapsed_ms=round((monotonic() - started) * 1000),
                       statuses={item_id: items[item_id]["status"] for item_id in item_ids})
+        return _public(job)
+
+
+@router.post("/{job_id}/probe")
+async def probe_pages(job_id: str, request: Request, user: dict[str, Any] = Depends(auth.require_type("teacher"))) -> dict[str, Any]:
+    """Read header student IDs from page strips until a template set is found."""
+    async with _lock(job_id):
+        job = await _get(job_id, user["id"])
+        _editable(job)
+        if job["template"] or job.get("upload_mode") != "unordered":
+            raise HTTPException(409, "当前任务无需识别学号选取模板。")
+        data = await _body(request)
+        supplied = data.get("items")
+        if not isinstance(supplied, list) or not 1 <= len(supplied) <= MAX_PROBE_SIZE:
+            raise HTTPException(400, f"每次请发送 1 至 {MAX_PROBE_SIZE} 张图片。")
+        items = {item["id"]: item for item in job["items"]}
+        images = []
+        for entry in supplied:
+            item_id = entry.get("id") if isinstance(entry, dict) else None
+            if not isinstance(item_id, str) or item_id not in items or item_id in {i["id"] for i in images}:
+                raise HTTPException(400, "图片编号无效或重复。")
+            if items[item_id]["status"] not in {"pending", "failed", "needs_review"}:
+                raise HTTPException(409, "本批包含已完成或已排除的图片，请刷新进度。")
+            images.append({"id": item_id, "url": _image(entry.get("url")), "file_type": "image"})
+        item_ids = [image["id"] for image in images]
+        started = monotonic()
+        try:
+            provider = _provider()
+            async with MODEL_SLOTS:
+                with ai_usage.scope(task_type="teacher_batch", task_id=job_id):
+                    results = await provider.probe_pages(images, job.get("pages_per_submission", 1))
+        except ProviderError as exc:
+            log_event(logging.WARNING, "batch.probe_failed", job_id=job_id, item_ids=item_ids, **exception_details(exc))
+            raise HTTPException(502, _failure_reason(exc, template_ready=True)) from None
+        for result in results:
+            items[result["id"]]["probe"] = {key: result[key] for key in ("student_id", "page", "total")}
+        await batch_store.save(job)
+        log_event(logging.INFO, "batch.probed", job_id=job_id, item_ids=item_ids,
+                  identified=sum(1 for result in results if result["student_id"]),
+                  elapsed_ms=round((monotonic() - started) * 1000))
         return _public(job)
 
 
