@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, FileImage, ImagePlus, LoaderCircle, PencilLine, Plus, RefreshCw, Trash2, Upload, X } from "lucide-react";
 import { mathMarkup } from "./math.js";
-import { compressedDataUrl } from "./imageCompression.js";
+import { compressedDataUrl, headerFooterStrip } from "./imageCompression.js";
 
 const CURRENT_JOB_KEY = "homework-analysis-job-v1";
 const ITEM_LABELS = {
@@ -10,7 +10,10 @@ const ITEM_LABELS = {
 };
 const DEFAULT_META = { class_name: "", subject: "数学", grade: "六年级", homework_topic: "" };
 // Percent inputs; the API takes fractions. A is inclusive, C exclusive.
-const DEFAULT_OPTIONS = { pages: 1, a_min: 85, c_below: 60 };
+// `mode` only matters with several pages: "unordered" probes header student
+// IDs to find one complete set of pages for the question template.
+const DEFAULT_OPTIONS = { pages: 1, a_min: 85, c_below: 60, mode: "unordered" };
+const USABLE = ["pending", "failed", "needs_review"];
 const MAX_FILES = 300;
 const MAX_TOTAL_BYTES = 1500 * 1024 * 1024;
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
@@ -85,6 +88,7 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
   const [meta, setMeta] = useState(DEFAULT_META);
   const [options, setOptions] = useState(DEFAULT_OPTIONS);
   const [editing, setEditing] = useState(null);
+  const [picked, setPicked] = useState([]);
   const dialog = useRef(null);
   const fileInput = useRef(null);
   const folderInput = useRef(null);
@@ -112,6 +116,7 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
             pages: saved.pages_per_submission || 1,
             a_min: Math.round((saved.tier_rule?.A_min ?? 0.85) * 100),
             c_below: Math.round((saved.tier_rule?.C_below ?? 0.6) * 100),
+            mode: saved.upload_mode || "ordered",
           });
         }
       } catch (cause) {
@@ -282,22 +287,86 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
     if (result.status === "completed") await openReport(result);
   }
 
+  // Reads header strips in upload order until one complete set of pages is
+  // known; the server decides which probed images form a candidate set.
+  async function probeForTemplate(current, selectedFiles) {
+    const hasFile = (id) => selectedFiles.some((item) => item.id === id);
+    const ready = (state) => (state.template_candidates || []).find((ids) => ids.every(hasFile));
+    const skipped = new Set();
+    let found = ready(current);
+    while (!found) {
+      const queue = current.items.filter((item) => USABLE.includes(item.status) && !item.probe
+        && !skipped.has(item.id) && hasFile(item.id)).slice(0, 6);
+      if (!queue.length) break;
+      const usable = current.items.filter((item) => item.status !== "excluded").length;
+      const probed = current.items.filter((item) => item.probe && item.status !== "excluded").length;
+      setProgress(`正在识别页眉学号以选取题目模板（已识别 ${probed} / ${usable} 张）`);
+      const items = [];
+      for (const row of queue) {
+        try {
+          items.push({ id: row.id, url: await headerFooterStrip(selectedFiles.find((item) => item.id === row.id)) });
+        } catch (cause) {
+          skipped.add(row.id);
+          setFileErrors((errors) => ({ ...errors, [row.id]: cause.message }));
+        }
+      }
+      if (!items.length) continue;
+      current = await mutate(`/api/analysis-jobs/${current.id}/probe`, "POST", { items });
+      found = ready(current);
+    }
+    return [current, found ? found.map((id) => current.items.find((item) => item.id === id)) : null];
+  }
+
+  async function buildTemplate(current, selectedFiles) {
+    const pages = current.pages_per_submission || 1;
+    const hasFile = (id) => selectedFiles.some((item) => item.id === id);
+    const chosen = current.items.filter((item) => picked.includes(item.id) && USABLE.includes(item.status));
+    const manual = chosen.length === pages;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      let rows;
+      if (manual) rows = chosen;
+      else if (current.upload_mode === "unordered") {
+        [current, rows] = await probeForTemplate(current, selectedFiles);
+        if (!rows) {
+          setError(`未能自动找到同一名学生的全部 ${pages} 页。请在列表中勾选 ${pages} 张覆盖第 1 至 ${pages} 页的图片用作模板，再点击“用所选图片建立模板”。`);
+          return current;
+        }
+      } else {
+        rows = templateRows(current);
+        if (rows.length < pages || rows.some((row) => !hasFile(row.id))) {
+          setError(pages > 1
+            ? `请重新选择前 ${pages} 张图片，或勾选 ${pages} 张图片用作模板。`
+            : "请重新选择第一份作业图片，或排除后使用下一份建立题目模板。");
+          return current;
+        }
+      }
+      if (rows.some((row) => !hasFile(row.id))) {
+        setError("请先重新选择所勾选模板图片的原图。");
+        return current;
+      }
+      const attempts = (current.template_attempts || []).length;
+      current = await sendBatch(current, rows, selectedFiles, { together: true });
+      if (current.template) {
+        setPicked([]);
+        return current;
+      }
+      // Unordered mode moves on to the next complete student only when this
+      // set itself could not form a template, not on transport failures.
+      if (manual || current.upload_mode !== "unordered" || (current.template_attempts || []).length === attempts) {
+        const reason = manual ? "所选图片未能建立题目模板，请换一组覆盖全部页面的图片。"
+          : rows.map((row) => current.items.find((item) => item.id === row.id)?.reason).find(Boolean);
+        setError(reason || "题目模板尚未建立，请重试、替换或排除模板图片。");
+        return current;
+      }
+    }
+    setError(`连续 3 组图片未能建立题目模板，请检查图片是否清晰，或勾选 ${pages} 张图片手动指定模板。`);
+    return current;
+  }
+
   async function continueAnalysis(current, selectedFiles = files) {
     if (!current.template) {
-      const pages = current.pages_per_submission || 1;
-      const first = templateRows(current);
-      if (first.length < pages || first.some((row) => !selectedFiles.some((item) => item.id === row.id))) {
-        setError(pages > 1
-          ? `请重新选择前 ${pages} 张图片，或排除后使用后续图片建立题目模板。`
-          : "请重新选择第一份作业图片，或排除后使用下一份建立题目模板。");
-        return;
-      }
-      current = await sendBatch(current, first, selectedFiles, { together: true });
-      if (!current.template) {
-        const reason = first.map((row) => current.items.find((item) => item.id === row.id)?.reason).find(Boolean);
-        setError(reason || "题目模板尚未建立，请重试、替换或排除模板图片。");
-        return;
-      }
+      current = await buildTemplate(current, selectedFiles);
+      if (!current.template) return;
     }
     const remaining = current.items.filter((item) => item.status === "pending" && selectedFiles.some((file) => file.id === item.id));
     for (let index = 0; index < remaining.length; index += 4) {
@@ -323,6 +392,7 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
         meta: context,
         files: files.map((item) => ({ name: item.file.name })),
         pages_per_submission: options.pages,
+        upload_mode: options.pages > 1 ? options.mode : "ordered",
         tier_rule: { A_min: aMin / 100, C_below: cBelow / 100 },
       });
       const selectedFiles = files.map((item, index) => ({ ...item, id: created.items[index].id }));
@@ -337,6 +407,7 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
     setFiles([]);
     setFileErrors({});
     setEditing(null);
+    setPicked([]);
     setTemplateExpanded(false);
     requestVersion.current += 1;
     setJob(null);
@@ -369,6 +440,7 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
   }
 
   async function exclude(row) {
+    setPicked((current) => current.filter((id) => id !== row.id));
     await run(() => mutate(`/api/analysis-jobs/${job.id}/items/${row.id}`, "PATCH", { action: "exclude" }));
   }
 
@@ -390,10 +462,13 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
   const finishedCount = counts ? counts.valid + counts.needs_review + counts.failed + counts.excluded : 0;
   const canFinalize = submissionCounts?.valid > 0 && !counts.pending && !counts.processing && !completed;
   const missingFiles = job?.items.filter((item) => ["pending", "failed", "needs_review"].includes(item.status) && !files.some((file) => file.id === item.id)).length || 0;
-  const templateItemIds = job ? templateRows(job).map((item) => item.id) : [];
+  const templateItemIds = !job || job.template ? [] : picked.length ? picked
+    : job.upload_mode === "ordered" ? templateRows(job).map((item) => item.id) : [];
+  const pickable = Boolean(job && !job.template && !completed && !disabled);
+  const manualTemplate = Boolean(job && !job.template && !completed) && picked.length === pages;
   const failedRows = job?.items.filter((item) => item.status === "failed") || [];
   const retryableFailures = failedRows.filter((item) => files.some((file) => file.id === item.id)
-    && (job.template || templateItemIds.includes(item.id)));
+    && (job.template || job.upload_mode === "unordered" || templateItemIds.includes(item.id)));
   const unit = pages > 1 ? "页" : "份";
 
   return (
@@ -441,6 +516,12 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
                 {[1, 2, 3, 4, 5, 6].map((count) => <option key={count} value={count}>{count} 页</option>)}
               </select>
             </label>
+            {options.pages > 1 && <label className="field">上传顺序
+              <select value={options.mode} onChange={(event) => setOptions((current) => ({ ...current, mode: event.target.value }))}>
+                <option value="unordered">乱序：自动识别学号选取模板</option>
+                <option value="ordered">顺序：前 {options.pages} 张为模板</option>
+              </select>
+            </label>}
             <fieldset className="field tier-rule">
               <legend>分层阈值（按每名学生正确率）</legend>
               <label>A 层 ≥<input type="number" min="1" max="100" step="1" required value={options.a_min}
@@ -460,6 +541,7 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
             {reviewSubmissions.length > 0 && <ul className="batch-issues" aria-label="需核查的作业">
               {reviewSubmissions.map((submission) => <li key={submission.id}><b>{submissionLabel(submission, job)}</b>{submission.reason}</li>)}
             </ul>}
+            {job.page_count_warning && !completed && <p className="batch-warning" role="status">{job.page_count_warning}</p>}
             {job.template?.homework_topic && <p className="batch-topic">{job.template.homework_topic}</p>}
             {job.template && <details className="batch-question-facts" onToggle={(event) => setTemplateExpanded(event.currentTarget.open)}><summary>题目模板</summary>{templateExpanded && <ol>{job.template.questions.map((question) => <li key={question.id}><strong><FactText>{question.stem}</FactText></strong>{question.options?.map((option, index) => <FactText key={index}>{option}</FactText>)}<FactText>{`参考答案：${question.reference_answer || "待确认"}`}</FactText>{question.answer_explanation && <FactText>{question.answer_explanation}</FactText>}</li>)}</ol>}</details>}
           </div>}
@@ -474,7 +556,9 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
             <small>{job ? `${missingFiles} 份待处理作业需要重新选择图片` : `${files.length} / 60 张 · JPEG / PNG / WebP`}</small>
           </div>}
           {!job && <p className="batch-note">{pages > 1
-            ? `同一班级、同一次作业，每份 ${pages} 页。每页页眉需有“学号：xxx”，系统按学号合并同一学生的各页，上传顺序不限；前 ${pages} 张用于提取题目，需覆盖第 1 至 ${pages} 页。`
+            ? `同一班级、同一次作业，每份 ${pages} 页。每页页眉需有“学号：xxx”，系统按学号合并同一学生的各页。${options.mode === "unordered"
+              ? "上传顺序不限：先识别页眉学号，凑齐一名学生的全部页面后提取题目，会产生少量识别费用。"
+              : `前 ${pages} 张用于提取题目，需覆盖第 1 至 ${pages} 页，其余顺序不限。`}`
             : "同一班级、同一次作业。每张图片需包含一份完整作业；页眉的“学号：xxx”会用于分层名单。"}</p>}
           <input ref={fileInput} hidden type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(event) => { selectFiles(event.target.files); event.target.value = ""; }} />
           <input ref={folderInput} hidden type="file" webkitdirectory="" multiple onChange={(event) => { selectFiles(Array.from(event.target.files).filter((file) => file.type.startsWith("image/"))); event.target.value = ""; }} />
@@ -492,6 +576,13 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
                 {file ? <img src={file.preview} alt="" loading="lazy" /> : <span className="upload-file-placeholder"><FileImage size={22} /></span>}
                 <div className="upload-file-info"><b>{index + 1}. {row.name}</b>
                   {job ? <small className={`item-status ${row.status}`}>{ITEM_LABELS[row.status]}{isTemplate ? " · 提取题目" : ""}</small> : <small>{(file.file.size / 1024 / 1024).toFixed(2)} MiB{isTemplate ? " · 提取题目" : ""}</small>}
+                  {pickable && row.probe && <small className="item-student">页眉学号 {row.probe.student_id || "未识别"}{row.probe.page ? ` · 第 ${row.probe.page} 页` : ""}</small>}
+                  {pickable && USABLE.includes(row.status) && <label className="template-pick">
+                    <input type="checkbox" checked={picked.includes(row.id)}
+                      disabled={!picked.includes(row.id) && picked.length >= pages}
+                      onChange={(event) => setPicked((current) => event.target.checked
+                        ? [...current, row.id] : current.filter((id) => id !== row.id))} />用作模板
+                  </label>}
                   {job && row.status === "valid" && !isEditing && <small className="item-student">
                     学号 {row.student_id || "未识别"}{pages > 1 && row.page ? ` · 第 ${row.page} 页` : ""}{row.student_id_edited ? " · 教师修正" : ""}
                   </small>}
@@ -512,7 +603,7 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
                 <div className="upload-row-actions">
                   {job && !completed && row.status === "valid" && !isEditing && <button type="button" className="close-button" title={`修改 ${row.name} 的学号`} aria-label={`修改 ${row.name} 的学号`} onClick={() => setEditing({ id: row.id, value: row.student_id || "" })}><PencilLine size={15} /></button>}
                   {actionable && <>
-                    <button type="button" className="close-button" title={`重试 ${row.name}`} aria-label={`重试 ${row.name}`} disabled={!file || (!job.template && !templateItemIds.includes(row.id))} onClick={() => retry(row)}><RefreshCw size={15} /></button>
+                    <button type="button" className="close-button" title={`重试 ${row.name}`} aria-label={`重试 ${row.name}`} disabled={!file} onClick={() => retry(row)}><RefreshCw size={15} /></button>
                     <button type="button" className="close-button" title={`替换 ${row.name}`} aria-label={`替换 ${row.name}`} onClick={() => { replacementId.current = row.id; replacementInput.current.click(); }}><ImagePlus size={15} /></button>
                   </>}
                   {excludable && <button type="button" className="close-button" title={`${job ? "排除" : "移除"} ${row.name}`} aria-label={`${job ? "排除" : "移除"} ${row.name}`} onClick={() => {
@@ -535,7 +626,7 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
         <div className="modal-actions batch-actions">
           {job ? <button type="button" className="text-button" disabled={disabled} onClick={newAnalysis}><Plus size={15} />另建分析</button> : <button type="button" className="secondary" disabled={disabled} onClick={onClose}>取消</button>}
           {!completed && failedRows.length > 0 && <button type="button" className="secondary" disabled={disabled || !retryableFailures.length} title={retryableFailures.length ? `重试已选择原图的 ${retryableFailures.length} 份失败作业` : "请先重新选择失败作业的原图"} onClick={retryFailed}><RefreshCw size={15} />重试失败项（{failedRows.length}）</button>}
-          {canFinalize ? <button type="button" className="primary" disabled={disabled} onClick={() => run(() => finalize(job))}>{busy ? <LoaderCircle className="spin" size={15} /> : <Check size={15} />}汇总 {submissionCounts.valid} 份有效作业</button> : <button type="submit" className="primary" disabled={disabled || (!job && !files.length)}>{disabled ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />}{disabled ? "正在分析" : completed ? "查看分析报告" : job ? "继续分析" : "开始分析"}</button>}
+          {canFinalize ? <button type="button" className="primary" disabled={disabled} onClick={() => run(() => finalize(job))}>{busy ? <LoaderCircle className="spin" size={15} /> : <Check size={15} />}汇总 {submissionCounts.valid} 份有效作业</button> : <button type="submit" className="primary" disabled={disabled || (!job && !files.length)}>{disabled ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />}{disabled ? "正在分析" : completed ? "查看分析报告" : manualTemplate ? `用所选 ${pages} 张建立模板` : job ? "继续分析" : "开始分析"}</button>}
         </div>
       </form>
     </dialog>

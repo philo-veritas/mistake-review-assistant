@@ -1237,6 +1237,32 @@ select:focus {
 .upload-files .item-student {
   color: var(--ink);
 }
+.batch-warning {
+  margin: 8px 0 0;
+  font-size: 11px;
+  color: var(--coral);
+  overflow-wrap: anywhere;
+}
+.template-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.template-pick input[type="checkbox"] {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--blue);
+}
+.template-pick {
+  white-space: nowrap;
+}
 .student-id-edit {
   display: flex;
   flex-wrap: wrap;
