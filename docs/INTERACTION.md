@@ -1,6 +1,6 @@
 # 教师端交互稿：多页批量、乱序上传与练习回传
 
-本文描述教师工作台中「多页作业批量分析 → 学生分层 → 分层练习卷 → 练习回传 → 知识点掌握」这条链路的界面与交互。视觉规范以 `DESIGN.md` 和 `web/src/styles.css` 为准，接口与判定规则见 `AGENTS.md`、`docs/ARCHITECTURE.md`。截图位于 `docs/interaction/`，由模拟模型接口生成，学号均为示例数据。
+本文描述教师工作台中「多页作业批量分析 → 学生分层 → 分层练习卷 → 练习回传 → 知识点掌握」这条链路的界面与交互。视觉规范以 `DESIGN.md` 和 `web/src/styles.css` 为准，接口与判定规则见 `AGENTS.md`、`docs/ARCHITECTURE.md`。截图位于 `docs/interaction/`，由模拟模型接口生成，学号均为示例数据。单文件网页版见 `docs/INTERACTION.html`（截图已内嵌，可离线打开或直接发送）。
 
 ## 1. 主流程
 
