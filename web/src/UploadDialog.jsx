@@ -553,7 +553,7 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
               <button type="button" className="secondary" onClick={() => fileInput.current.click()}><ImagePlus size={15} />{job ? "重新选择图片" : "选择图片"}</button>
               <button type="button" className="text-button" onClick={() => folderInput.current.click()}>选择文件夹</button>
             </div>
-            <small>{job ? `${missingFiles} 份待处理作业需要重新选择图片` : `${files.length} / 60 张 · JPEG / PNG / WebP`}</small>
+            <small>{job ? `${missingFiles} 份待处理作业需要重新选择图片` : `${files.length} / ${MAX_FILES} 张 · JPEG / PNG / WebP`}</small>
           </div>}
           {!job && <p className="batch-note">{pages > 1
             ? `同一班级、同一次作业，每份 ${pages} 页。每页页眉需有“学号：xxx”，系统按学号合并同一学生的各页。${options.mode === "unordered"
