@@ -14,6 +14,8 @@
 !student_api.py
 !student_stage_review.py
 !student_store.py
+!practice_api.py
+!practice_store.py
 !admin_api.py
 !admin_store.py
 !ai_usage.py
