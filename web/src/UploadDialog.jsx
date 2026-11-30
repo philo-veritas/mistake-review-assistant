@@ -571,7 +571,8 @@ export default function UploadDialog({ onClose, onComplete, initialJobId = null 
               const excludable = !completed && (!job || !["valid", "processing", "excluded"].includes(row.status)
                 || (row.status === "valid" && submission?.status !== "valid"));
               const isEditing = Boolean(job && editing && editing.id === row.id);
-              const isTemplate = job ? templateItemIds.includes(row.id) && !job.template : index < pages;
+              const isTemplate = job ? templateItemIds.includes(row.id) && !job.template
+                : (pages === 1 || options.mode === "ordered") && index < pages;
               return <li key={row.id || row.preview}>
                 {file ? <img src={file.preview} alt="" loading="lazy" /> : <span className="upload-file-placeholder"><FileImage size={22} /></span>}
                 <div className="upload-file-info"><b>{index + 1}. {row.name}</b>

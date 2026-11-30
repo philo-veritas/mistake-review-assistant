@@ -132,7 +132,8 @@ button {
   background: #254cc0;
 }
 .primary:disabled,
-.secondary:disabled {
+.secondary:disabled,
+.text-button:disabled {
   opacity: 0.55;
   cursor: default;
 }
