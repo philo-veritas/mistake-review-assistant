@@ -1,5 +1,13 @@
 # 智能错题与分层作业助手
 
+[![License](https://img.shields.io/github/license/philo-veritas/mistake-review-assistant)](LICENSE)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-22.12%2B-5FA04E?logo=nodedotjs&logoColor=white)
+[![Last commit](https://img.shields.io/github/last-commit/philo-veritas/mistake-review-assistant)](https://github.com/philo-veritas/mistake-review-assistant/commits/main)
+
 面向教师智能体比赛的轻量工作台：上传作业图片，查看学情分析，逐题审核 A/B/C 分层练习，按需生成情境插图，再导出学生版或教师版 PDF 作业。
 
 前端使用 React + Vite，后端使用 Python 3.12 + FastAPI，案例与审核结果保存在本地 SQLite。作业分析支持直连 DeepSeek 官网，可选情境插图通过 TuZi 生成；两者均由后端调用 OpenAI 兼容 API。生产部署只需一个 Python 服务，前端构建后由 FastAPI 提供静态文件。
