@@ -110,3 +110,6 @@ logs/
 
 # CodeGraph index
 .codegraph
+
+# Archify 图表产物
+.archify/
